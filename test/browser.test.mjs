@@ -73,6 +73,24 @@ const DETAIL_MAX = 3000;
 const J = (value) => (value === undefined ? "undefined" : JSON.stringify(value));
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const clip = (text, max = DETAIL_MAX) => (text.length > max ? `${text.slice(0, max)}… (${text.length - max} more characters)` : text);
+// Chrome names a module packed into the page by its whole data: URL, tens of kilobytes of base64, in every stack
+// trace. Messages name it by its import specifier instead, so that where an error happened survives the clipping.
+const moduleNames = new Map();
+function readable(file, text) {
+  if (typeof text !== "string" || !text.includes("data:")) return text;
+  if (!moduleNames.has(file)) {
+    let imports = {};
+    try {
+      const map = /<script type="importmap">([\s\S]*?)<\/script>/.exec(fs.readFileSync(file, "utf8"));
+      imports = map ? JSON.parse(map[1]).imports ?? {} : {};
+    } catch {
+      // No page to read: the shortening below still applies.
+    }
+    moduleNames.set(file, Object.entries(imports).filter(([, url]) => typeof url === "string" && url.startsWith("data:")).sort((a, b) => b[1].length - a[1].length));
+  }
+  for (const [name, url] of moduleNames.get(file)) text = text.replaceAll(url, `<${name}>`);
+  return text.replace(/data:[\w/+.-]+;base64,[A-Za-z0-9+/=]{80,}/g, (url) => `${url.slice(0, 60)}… (a data: URL of ${url.length} characters)`);
+}
 const isJson = (text) => {
   try {
     JSON.parse(text);
@@ -459,7 +477,7 @@ async function waitReady(session) {
     if (Date.now() > deadline) {
       const driverErrors = await session.page.errors?.() ?? [];
       const log = await session.page.log?.() ?? [];
-      throw new Error(`the page never became ready (html[data-ready="1"]) within 20s; page errors: ${J(state.errors)}; uncaught: ${J(driverErrors)}; browser log: ${J(log)}; boot message: ${J(state.bootFail)}`);
+      throw new Error(`the page never became ready (html[data-ready="1"]) within 20s; page errors: ${J(state.errors)}; uncaught: ${J(driverErrors.map((entry) => readable(session.file, entry)))}; browser log: ${J(log.map((entry) => readable(session.file, entry)))}; boot message: ${J(state.bootFail)}`);
     }
     await wait(100);
   }
@@ -507,7 +525,7 @@ async function step(session, label, action = "") {
     await new Promise((resolve) => setTimeout(resolve, 0));
     return { value: value === undefined ? null : value, thrown, snap: bt.snap(${session.seen}) };
   })()`);
-  if (result.thrown) fail(session.inv, `${session.name}: ${label}: the step could not be done on the page: ${result.thrown}`);
+  if (result.thrown) fail(session.inv, `${session.name}: ${label}: the step could not be done on the page: ${readable(session.file, result.thrown)}`);
   await verify(session, label, result.snap);
   return result;
 }
@@ -521,13 +539,13 @@ async function verify(session, label, snap) {
   session.seen = snap.errorCount;
   check(inv, snap.errors.length === 0, () => `${where}: the page reported errors in window.__errors: ${J(snap.errors)}`);
   const uncaught = (await session.page.errors?.()) ?? [];
-  check(inv, uncaught.length <= session.seenUncaught, () => `${where}: the browser reported uncaught errors, dialogs or network requests: ${J(uncaught.slice(session.seenUncaught))}`);
+  check(inv, uncaught.length <= session.seenUncaught, () => `${where}: the browser reported uncaught errors, dialogs or network requests: ${J(uncaught.slice(session.seenUncaught).map((entry) => readable(session.file, entry)))}`);
   session.seenUncaught = uncaught.length;
   // Chrome logs failed loads and other trouble as errors; a page that loads nothing should cause none. The one
   // exception is a favicon request, which some Chrome versions make for any page.
   const log = (await session.page.log?.()) ?? [];
   const logged = log.slice(session.seenLog).filter((entry) => !/favicon\.ico/.test(entry));
-  check(inv, logged.length === 0, () => `${where}: the browser logged errors: ${J(logged)}`);
+  check(inv, logged.length === 0, () => `${where}: the browser logged errors: ${J(logged.map((entry) => readable(session.file, entry)))}`);
   session.seenLog = log.length;
   check(inv, snap.ready === "1" && !snap.bootFail, () => `${where}: the page is no longer ready (data-ready ${J(snap.ready)}, boot failure shown: ${snap.bootFail})`);
 
@@ -584,7 +602,7 @@ async function group(session, invariant, run) {
   try {
     await run();
   } catch (error) {
-    fail(invariant, `${session.name}: stopped at "${lastStep}": ${error?.stack ?? error}`);
+    fail(invariant, `${session.name}: stopped at "${lastStep}": ${readable(session.file, String(error?.stack ?? error))}`);
   }
 }
 
