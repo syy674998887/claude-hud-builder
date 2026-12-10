@@ -1105,14 +1105,17 @@ async function reloadChecks(session) {
 
 async function dragChecks(session, baseRaw) {
   let snap = (await step(session, "start from current for dragging", click("#start-current"))).snap;
-  // Enough to drag: two rows on the board and two pieces in the first line.
+  // Enough to drag: two rows on the board and two pieces in the first line, three where the catalog has them, so
+  // that a piece dropped in the middle cannot pass for one that went to the front.
   for (const tag of session.catalog.tags) {
-    if (snap.expanded && snap.rows.length >= 2 && snap.segments.length >= 2) break;
+    if (snap.expanded && snap.rows.length >= 2 && snap.segments.length >= 3) break;
     if (snap.on.includes(tag.id)) continue;
     snap = (await step(session, `dragging: add ${tag.id}`, `bt.palette(${J(tag.id)})[0].click();`)).snap;
   }
   if (!check(INV.dnd, snap.expanded && snap.rows.length >= 2 && snap.segments.length >= 2, () => `${session.name}: could not get two rows and two first-line pieces to drag (rows ${J(snap.rows)}, pieces ${J(snap.segments)})`)) return;
 
+  // A drop moves the dragged block or piece and nothing else.
+  const without = (list, id) => list.map((members) => members.filter((member) => member !== id)).filter((members) => members.length > 0);
   const rows = snap.rows;
   const moving = rows.at(-1).at(-1);
   const onto = rows[0][0];
@@ -1121,11 +1124,23 @@ async function dragChecks(session, baseRaw) {
   check(INV.dnd, result.value === true, () => `${session.name}: the board refused to let ${moving} drop onto ${onto}`);
   const row = snap.rows.find((candidate) => candidate.includes(onto));
   check(INV.dnd, row && row.indexOf(moving) === row.indexOf(onto) + 1, () => `${session.name}: after dropping ${moving} onto the right half of ${onto} the rows are ${J(snap.rows)}`);
+  check(INV.dnd, same(without(snap.rows, moving), without(rows, moving)), () => `${session.name}: dropping ${moving} onto ${onto} also moved other blocks: ${J(rows)} became ${J(snap.rows)}`);
+  // The left half of a block further down, inside its row where there is one: not a place any fixed rule would pick.
+  const later = snap.rows.slice(1).flatMap((members) => members.map((id, at) => ({ id, at })));
+  const below = (later.find(({ at }) => at > 0) ?? later[0])?.id;
+  if (below !== undefined) {
+    const earlier = snap.rows;
+    const lifted = snap.rows[0].at(-1);
+    result = await step(session, `drag block ${lifted} onto the left half of ${below}`, `return bt.drag(bt.block(${J(lifted)}), bt.block(${J(below)}), "before");`);
+    snap = result.snap;
+    const landed = snap.rows.find((candidate) => candidate.includes(below));
+    check(INV.dnd, result.value === true && landed !== undefined && landed.indexOf(lifted) === landed.indexOf(below) - 1, () => `${session.name}: after dropping ${lifted} onto the left half of ${below} the rows are ${J(snap.rows)} (they were ${J(earlier)})`);
+    check(INV.dnd, same(without(snap.rows, lifted), without(earlier, lifted)), () => `${session.name}: dropping ${lifted} onto ${below} also moved other blocks: ${J(earlier)} became ${J(snap.rows)}`);
+  }
   await copyAndCheck(session, `after dragging ${moving}`, baseRaw, INV.dnd);
 
   // Between the rows: the gap above the first row makes a row of its own at the top, the gap after the last row
   // one at the bottom, and a row's free space takes the block at its end. Everything else stays where it was.
-  const without = (list, id) => list.map((members) => members.filter((member) => member !== id)).filter((members) => members.length > 0);
   const mover = snap.rows.at(-1).at(-1);
   const drops = [
     ["the gap above the first row", `bt.$$("#board-body .gap").find((gap) => gap.dataset.gapBefore === ${J(snap.rows[0][0])})`, (rows) => same(rows[0], [mover])],
@@ -1141,12 +1156,15 @@ async function dragChecks(session, baseRaw) {
   }
   await copyAndCheck(session, `after dragging ${mover} between rows`, baseRaw, INV.dnd);
 
-  const first = snap.segments[0];
-  const last = snap.segments.at(-1);
+  // Onto the second piece where there are three, so that a piece sent to the front does not pass.
+  const pieces = snap.segments;
+  const first = pieces[pieces.length >= 3 ? 1 : 0];
+  const last = pieces.at(-1);
   result = await step(session, `drag piece ${last} onto the left half of ${first}`, `return bt.drag(bt.piece(${J(last)}), bt.piece(${J(first)}), "before");`);
   snap = result.snap;
   check(INV.dnd, result.value === true, () => `${session.name}: the board refused to let ${last} drop onto ${first}`);
   check(INV.dnd, snap.segments.indexOf(last) === snap.segments.indexOf(first) - 1, () => `${session.name}: after dropping ${last} onto the left half of ${first} the first line is ${J(snap.segments)}`);
+  check(INV.dnd, same(snap.segments.filter((id) => id !== last), pieces.filter((id) => id !== last)), () => `${session.name}: dropping ${last} onto ${first} also moved other pieces: ${J(pieces)} became ${J(snap.segments)}`);
   await copyAndCheck(session, `after dragging ${last}`, baseRaw, INV.dnd);
 
   // The single-line layout has no rows to arrange: the board says so and keeps only the first-line pieces.
@@ -1158,11 +1176,13 @@ async function dragChecks(session, baseRaw) {
   check(INV.dnd, board.text.length > 0, () => `${session.name}: single-line layout: the board shows no hint`);
   check(INV.dnd, same([...board.pieces].sort(), [...snap.segments].sort()), () => `${session.name}: single-line layout: the board's pieces ${J(board.pieces)} are not the first line's ${J(snap.segments)}`);
   if (snap.segments.length >= 2) {
-    const a = snap.segments[0];
-    const b = snap.segments.at(-1);
+    const line = snap.segments;
+    const a = line[line.length >= 3 ? 1 : 0];
+    const b = line.at(-1);
     result = await step(session, `single-line layout: drag piece ${b} onto the left half of ${a}`, `return bt.drag(bt.piece(${J(b)}), bt.piece(${J(a)}), "before");`);
     snap = result.snap;
     check(INV.dnd, result.value === true && snap.segments.indexOf(b) === snap.segments.indexOf(a) - 1, () => `${session.name}: single-line layout: after dropping ${b} onto the left half of ${a} the first line is ${J(snap.segments)}`);
+    check(INV.dnd, same(snap.segments.filter((id) => id !== b), line.filter((id) => id !== b)), () => `${session.name}: single-line layout: dropping ${b} onto ${a} also moved other pieces: ${J(line)} became ${J(snap.segments)}`);
     await copyAndCheck(session, `single-line layout, after dragging ${b}`, baseRaw, INV.dnd);
   }
   await step(session, "back to the multi-line layout", `bt.find("#whole-body", ${J(layout.key)}, "button", ${J(layout.back)}).click();`);
