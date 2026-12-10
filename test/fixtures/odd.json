@@ -1,0 +1,27 @@
+{
+  "lineLayout": "expanded",
+  "language": "zh-Hans",
+  "pathLevels": "full",
+  "elementOrder": ["context", "usage", "memory", "sessionTime", "todos"],
+  "display": {
+    "mergeGroups": [["context", "usage"]],
+    "rightAlign": ["context", "usage", "todos"],
+    "showUsage": true,
+    "showMemoryUsage": true,
+    "showSessionStartDate": true,
+    "showTodos": true,
+    "timeFormat": "absolute",
+    "hourCycle": "h23",
+    "autoCompactWindow": 400000,
+    "contextValue": "both"
+  },
+  "gitStatus": {
+    "protectedBranches": ["main", "release"]
+  },
+  "colors": {
+    "model": "#ff8800",
+    "project": 141,
+    "barFilled": "▰",
+    "barEmpty": "▱"
+  }
+}

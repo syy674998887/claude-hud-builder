@@ -1,0 +1,21 @@
+{
+  "lineLayout": "compact",
+  "showSeparators": true,
+  "projectLineOrder": ["project", "compactions", "model", "cost"],
+  "display": {
+    "showCompactions": true,
+    "showCost": true,
+    "showDuration": true,
+    "showSessionName": true,
+    "showAdvisor": true,
+    "showUsage": true,
+    "showConfigCounts": true,
+    "showSessionTokens": true,
+    "showPromptCache": true,
+    "showTools": true,
+    "showAgents": true,
+    "showTodos": true,
+    "customLine": "✦ 专注",
+    "customLinePosition": "last"
+  }
+}

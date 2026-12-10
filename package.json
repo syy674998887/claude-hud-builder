@@ -9,6 +9,6 @@
   },
   "scripts": {
     "build": "node build.mjs",
-    "test": "node test/model.test.mjs && node build.mjs && node test/browser.test.mjs"
+    "test": "node test/invariants.test.mjs && node test/browser.test.mjs"
   }
 }

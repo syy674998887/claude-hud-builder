@@ -1,0 +1,27 @@
+{
+  "lineLayout": "expanded",
+  "language": "zh-TW",
+  "maxWidth": 120,
+  "forceMaxWidth": true,
+  "elementOrder": ["addedDirs", "project", "context", "compactions", "usage", "cost", "tools", "sessionTokens", "environment"],
+  "projectLineOrder": ["extra", "project", "model"],
+  "display": {
+    "mergeGroups": [["context", "compactions", "usage"], ["cost", "tools"]],
+    "rightAlign": ["usage", "tools"],
+    "showAddedDirs": true,
+    "addedDirsLayout": "line",
+    "showCost": true,
+    "showDailyCost": true,
+    "showSessionTokens": true,
+    "showLastTurnTokens": true,
+    "showCompactions": true,
+    "showUsage": true,
+    "showTools": true,
+    "showConfigCounts": true,
+    "showOutputStyle": true,
+    "showAdvisor": true,
+    "showClaudeCodeVersion": true,
+    "customLine": "✦ 专注",
+    "customLinePosition": "first"
+  }
+}
