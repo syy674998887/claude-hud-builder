@@ -88,8 +88,11 @@ const scenario = () => SCENARIOS.find((entry) => entry.id === view.scenario) ?? 
 function draw() {
   const preview = $("#preview");
   let lines;
+  let shown;
   try {
     lines = renderHud(hud, model.raw(state), { demo, patch: scenario().patch(now), width: view.width, now });
+    // Inside the try too: output the page cannot draw must not stop the rest of the page from updating.
+    shown = lines.map((line) => `<span class="ln">${ansiToHtml(line)}</span>`).join("");
   } catch (error) {
     lastLines = [];
     report("preview", error);
@@ -98,7 +101,7 @@ function draw() {
   }
   lastLines = lines;
   preview.innerHTML = lines.length > 0
-    ? lines.map((line) => `<span class="ln">${ansiToHtml(line)}</span>`).join("")
+    ? shown
     : `<span class="ln stage-empty">${anythingOn() ? "加进来的内容在这个示例状态下都不出现，换一个示例状态看看。" : "还是空的。点下面的标签，把想看的东西加进来。"}</span>`;
 }
 const anythingOn = () => catalog.tags.some((tag) => model.isOn(state, tag.id));
