@@ -146,8 +146,20 @@ if (!hosted) {
   } catch (error) {
     fail(error.message);
   }
-  // claude-hud ignores a config.json that is not a JSON object, and `hud set` refuses to write over it.
-  if (!isObject(rawConfig)) fail(`${configFile} is not a JSON object, so claude-hud ignores it; fix the file first`);
+  // claude-hud ignores a config.json it cannot use and runs on its defaults, and `hud set` refuses to write over it.
+  // Its readConfigFile (src/config.ts) opens the file without following a symbolic link (where the system can) and
+  // wants at most 64 KB holding a JSON object no deeper than 8 levels, with no __proto__, prototype or constructor key.
+  const UNSAFE_KEYS = new Set(["__proto__", "prototype", "constructor"]);
+  const safeShape = (value, depth = 0) => depth <= 8 && (Array.isArray(value)
+    ? value.every((item) => safeShape(item, depth + 1))
+    : !isObject(value) || Object.entries(value).every(([key, child]) => !UNSAFE_KEYS.has(key) && safeShape(child, depth + 1)));
+  const stat = fs.lstatSync(configFile, { throwIfNoEntry: false });
+  const ignored = stat?.isSymbolicLink() && fs.constants.O_NOFOLLOW !== undefined ? "is a symbolic link"
+    : stat && stat.size > 64 * 1024 ? "is larger than 64 KB"
+    : !isObject(rawConfig) ? "is not a JSON object"
+    : !safeShape(rawConfig) ? "nests deeper than 8 levels or uses a __proto__, prototype or constructor key"
+    : null;
+  if (ignored) fail(`${configFile} ${ignored}, so claude-hud ignores it; fix the file first`);
 }
 let base;
 try {
