@@ -13,7 +13,7 @@ import { stripTypeScriptTypes } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { configPath as findConfig, pluginRoot as findPlugin, readConfig } from "./paths.mjs";
+import { configPath as findConfig, overridePath, pluginRoot as findPlugin, readConfig } from "./paths.mjs";
 import { escapeHtml } from "./src/ansi.js";
 import { buildCatalog, schemaFrom } from "./src/catalog.js";
 import { createModel } from "./src/model.js";
@@ -376,6 +376,7 @@ const html = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>搭一条你的 HUD</title>
+<link rel="icon" href="data:,">
 <style>
 ${css}
 </style>
@@ -489,3 +490,7 @@ console.log(`renderer modules packed: ${Object.keys(hudModules).length}; page mo
 const noteKinds = Object.entries(Object.groupBy(catalog.notes ?? [], (note) => note.kind)).map(([kind, list]) => `${kind} ${list.length}`);
 console.log(`config keys: ${allKeys.length}; tags: ${catalog.tags.length}; unsorted keys: ${catalog.unsorted.length}; catalog notes: ${noteKinds.join(", ") || "none"}`);
 if (!hosted) console.log(`terminal columns from the last real render: ${columns ?? "unknown"}`);
+// The page starts from config.json alone. Keys set in claude-hud.json win over it in the real HUD.
+if (!hosted && configArg === undefined && fs.existsSync(overridePath())) {
+  console.log(`note: ${overridePath()} exists. claude-hud lets its keys win over config.json, and this page does not read it, so "现在" can differ from your HUD for those keys`);
+}

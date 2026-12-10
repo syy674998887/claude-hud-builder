@@ -38,6 +38,9 @@ export function configPath(given) {
   return given || path.join(claudeConfigDir(), "plugins", "claude-hud", "config.json");
 }
 
+/** claude-hud.json: claude-hud lays its keys over config.json, and `hud set` never writes it. */
+export const overridePath = () => path.join(claudeConfigDir(), "claude-hud.json");
+
 export function readConfig(file) {
   let text;
   try {
