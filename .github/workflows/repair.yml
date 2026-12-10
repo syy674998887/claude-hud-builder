@@ -196,6 +196,13 @@ jobs:
           name: repair-context
           path: .repair/context
 
+      # Upstream code ran while these files were written and could have left such files among them too.
+      - name: Remove files Claude Code would load from what the checks found
+        if: steps.credential.outputs.ready == 'true'
+        run: |
+          find .repair \( -name CLAUDE.md -o -name CLAUDE.local.md -o -name AGENTS.md -o -name .mcp.json \
+            -o -name .claude -o -name .claude.json \) -prune -exec rm -rf {} +
+
       - name: Describe the task
         if: steps.credential.outputs.ready == 'true'
         env:
