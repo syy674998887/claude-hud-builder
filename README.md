@@ -96,7 +96,7 @@ CLAUDE_HUD_DIR=/tmp/claude-hud node scripts/drift.mjs # 偏差报告
 - 只检查不发布：手动运行时取消勾选 `deploy`。
 - 手动修复：Actions → Repair → Run workflow，选择修复原因（`hard` 或 `drift`），需要第 ③ 步的密钥。手动修复不受“同一个提交只试一次”的限制，但不会覆盖已经存在的 `repair/…` 分支：要重试同一个提交，先删掉那个分支。
 
-公开仓库 60 天没有活动时，GitHub 会暂停定时运行。每日更新的定时运行每次都会重新启用自己，但 GitHub 没有写明这算不算活动。如果定时运行被暂停了，到 Actions → Update 页面点 Enable workflow。
+公开仓库 60 天没有活动（没有新的提交）时，GitHub 会暂停定时运行，并发邮件通知你。到 Actions → Update 页面点 Enable workflow 就恢复了。这里没有加自动续期，需要时手动点一下。
 
 ## 安全
 

@@ -191,25 +191,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/report.mjs
 
-  # A public repository's schedule stops after 60 days without activity; re-enabling the workflow keeps it on.
-  keepalive:
-    name: Keep the schedule on
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - name: Re-enable this workflow
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if gh api --method PUT "repos/$GITHUB_REPOSITORY/actions/workflows/update.yml/enable" --silent; then
-            echo "定时运行保持开启。"
-          else
-            echo "::warning::没能刷新定时运行的开启状态。仓库 60 天没有活动时，GitHub 可能会暂停定时运行，到 Actions 页面重新启用即可。"
-          fi
-
   # Starts the repair workflow at most once per upstream commit, only when a hard check failed or drift exists,
   # a model secret is set and the repository variable AUTO_REPAIR is not off.
   repair-gate:
