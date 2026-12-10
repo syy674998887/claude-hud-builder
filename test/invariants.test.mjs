@@ -687,6 +687,13 @@ function synthetic() {
   };
   checkCatalogData(INV.synthetic, "the synthetic plugin", fake, doctored.schema);
   for (const problem of coverageProblems(fake, doctored.schema)) fail(INV.synthetic, `coverage: ${problem}`);
+  // Keys named like what every object has are keys like any other.
+  const odd = [...doctored.schema, ...["__proto__", "constructor", "toString"].map((key) => ({ key, default: true, accepts: "true | false", freeText: false, description: "" }))];
+  const oddCatalog = attempt(INV.synthetic, "building the catalog with keys named like object members", () => buildCatalog(odd));
+  if (oddCatalog) {
+    checkCatalogData(INV.synthetic, "keys named like object members", oddCatalog, odd);
+    for (const problem of coverageProblems(oddCatalog, odd)) fail(INV.synthetic, `keys named like object members: ${problem}`);
+  }
   const noted = (kind, match) => fake.notes.some((note) => note.kind === kind && match(note));
   const mentions = (text) => (note) => note.id === text || note.key === text || note.detail.includes(text);
   console.log(`synthetic plugin: added element ${plan.addedBlock}, piece ${plan.addedSegment} and ${Object.keys(plan.added).length} keys; took away ${[...plan.removedKeys, plan.block, plan.segment].filter(Boolean).join(", ")}${plan.value ? ` and the value ${json(plan.value.value)} of ${plan.value.key}` : ""}`);

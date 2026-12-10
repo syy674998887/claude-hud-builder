@@ -58,11 +58,13 @@ export function buildCatalog(schema, overlay = OVERLAY) {
   const words = overlay.keys ?? {};
 
   const owner = {};
+  // Own properties only, so a key named like "constructor" or "__proto__" is a key like any other.
+  const owned = (key) => Object.hasOwn(owner, key);
   /** Gives a key to one owner. True when it now belongs to that owner, false when someone else has it. */
   const claim = (key, kind, tag) => {
     if (!has(key)) return false;
-    if (owner[key]) return owner[key].tag !== undefined && owner[key].tag === tag;
-    owner[key] = tag === undefined ? { kind } : { kind, tag };
+    if (owned(key)) return owner[key].tag !== undefined && owner[key].tag === tag;
+    Object.defineProperty(owner, key, { value: tag === undefined ? { kind } : { kind, tag }, enumerable: true, writable: true, configurable: true });
     return true;
   };
 
@@ -253,7 +255,7 @@ export function buildCatalog(schema, overlay = OVERLAY) {
   // ---------- the overlay's tags ----------
 
   const groupIds = new Set((overlay.groups ?? []).map((group) => group.id));
-  const free = (key) => has(key) && !owner[key];
+  const free = (key) => has(key) && !owned(key);
   const gone = (key) => (has(key) ? "已经归别处管了" : "在插件里已经没有了");
   const tags = [];
   for (const wanted of overlay.tags ?? []) {
@@ -349,7 +351,7 @@ export function buildCatalog(schema, overlay = OVERLAY) {
     const block = blockIds.includes(id) && id !== firstLine && !placedBlocks.has(id);
     const segment = segmentIds.includes(id) && !placedSegments.has(id) && !segmentWords.get(id)?.external;
     const switchKey = `display.show${id.charAt(0).toUpperCase()}${id.slice(1)}`;
-    const flag = isSwitch(switchKey) && !owner[switchKey] ? switchKey : undefined;
+    const flag = isSwitch(switchKey) && !owned(switchKey) ? switchKey : undefined;
     if (!block && !flag) {
       note("unknown-segment", { id }, `第一行的「${id}」段没有找到开关（${switchKey}），页面上没法加它。`);
       continue;
@@ -369,7 +371,7 @@ export function buildCatalog(schema, overlay = OVERLAY) {
 
   const unsorted = [];
   for (const entry of schema) {
-    if (owner[entry.key]) continue;
+    if (owned(entry.key)) continue;
     claim(entry.key, "unsorted");
     note("unsorted-key", { key: entry.key }, `${entry.key} 没有归到任何标签或整体设置，列在「未归类」里。`);
     unsorted.push(optionFor(entry.key));
