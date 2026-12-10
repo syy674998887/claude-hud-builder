@@ -166,6 +166,18 @@ WATCHDOG.unref();
 // ---------- claude-hud in Node ----------
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "claude-hud-browser-test-"));
+// Ctrl-C, or a runner stopping the job, must not leave the built pages behind (the Chrome driver clears its own
+// on the same signals); the process then dies of the signal, as if nobody had listened.
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  process.once(signal, () => {
+    try {
+      if (!process.env.HUD_TEST_KEEP) fs.rmSync(work, { recursive: true, force: true });
+    } catch {
+      // Whatever cannot go now stays in the system's temp space.
+    }
+    process.kill(process.pid, signal);
+  });
+}
 let pluginDir;
 try {
   pluginDir = findPlugin(process.env.CLAUDE_HUD_DIR || process.argv[2]);
