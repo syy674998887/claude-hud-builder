@@ -157,6 +157,8 @@ if (!hosted) {
     ? value.every((item) => safeShape(item, depth + 1))
     : !isObject(value) || Object.entries(value).every(([key, child]) => !UNSAFE_KEYS.has(key) && safeShape(child, depth + 1)));
   const stat = fs.lstatSync(configFile, { throwIfNoEntry: false });
+  // A missing config.json means the defaults, but a config named on the command line that isn't there is a typo.
+  if (!stat && configArg !== undefined) fail(`${configFile} does not exist; leave the config out to use the one claude-hud reads`);
   const ignored = stat?.isSymbolicLink() && fs.constants.O_NOFOLLOW !== undefined ? "is a symbolic link"
     : stat && stat.size > 64 * 1024 ? "is larger than 64 KB"
     : !isObject(rawConfig) ? "is not a JSON object"
