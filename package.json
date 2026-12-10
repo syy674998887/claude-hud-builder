@@ -1,0 +1,14 @@
+{
+  "name": "claude-hud-builder",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A visual builder for the claude-hud status line: add tags, pick variants, drag to arrange, and copy the settings.",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node test/model.test.mjs && node build.mjs && node test/browser.test.mjs"
+  }
+}

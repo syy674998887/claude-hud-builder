@@ -1,0 +1,50 @@
+{
+  "lineLayout": "expanded",
+  "showSeparators": true,
+  "elementOrder": [
+    "project",
+    "addedDirs",
+    "context",
+    "usage",
+    "promptCache",
+    "memory",
+    "environment",
+    "sessionTime",
+    "tools",
+    "skills",
+    "mcp",
+    "agents",
+    "todos"
+  ],
+  "display": {
+    "showTools": false,
+    "showAgents": false,
+    "showTodos": false,
+    "showProject": true,
+    "showSessionName": false,
+    "showSpeed": false,
+    "showEffortLevel": true,
+    "showAddedDirs": true,
+    "addedDirsLayout": "inline",
+    "showConfigCounts": true,
+    "showLastResponseAt": true,
+    "showSessionStartDate": false,
+    "showTokenBreakdown": true,
+    "showUsage": true,
+    "usageBarEnabled": true,
+    "usageCompact": false,
+    "showResetLabel": true,
+    "showDuration": false,
+    "sevenDayThreshold": 0,
+    "mergeGroups": [
+      ["context", "usage"],
+      ["environment", "sessionTime"]
+    ]
+  },
+  "gitStatus": {
+    "enabled": true,
+    "showDirty": true,
+    "showAheadBehind": false,
+    "showFileStats": true
+  }
+}
