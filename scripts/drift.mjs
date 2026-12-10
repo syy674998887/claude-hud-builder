@@ -24,7 +24,8 @@ function parseArgs(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--fail-on-drift") args.failOnDrift = true;
-    else if (valued[arg] && index + 1 < argv.length) args[valued[arg]] = argv[++index];
+    // A value that starts like an option is a missing value, not a file named "--fail-on-drift".
+    else if (valued[arg] && index + 1 < argv.length && !argv[index + 1].startsWith("--")) args[valued[arg]] = argv[++index];
     else {
       console.error(`unknown or incomplete argument ${arg}\n${USAGE}`);
       process.exit(2);
@@ -34,7 +35,14 @@ function parseArgs(argv) {
 }
 
 const args = parseArgs(process.argv.slice(2));
-const pluginDir = pluginRoot(args.plugin || process.env.CLAUDE_HUD_DIR);
+const pluginDir = (() => {
+  try {
+    return pluginRoot(args.plugin || process.env.CLAUDE_HUD_DIR);
+  } catch (error) {
+    console.error(`${error.message}\n${USAGE}`);
+    process.exit(2);
+  }
+})();
 const load = (relative) => import(pathToFileURL(path.join(pluginDir, "src", relative)).href);
 const [render, config, i18n, stdin] = await Promise.all([load("render/index.ts"), load("config.ts"), load("i18n/index.ts"), load("stdin.ts")]);
 // The English descriptions only fill in wording, so the rest can still be checked without them.
