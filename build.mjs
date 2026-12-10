@@ -121,6 +121,9 @@ let schema;
 let catalog;
 try {
   schema = schemaFrom(config, schemaModule);
+  // No keys, or entries without a key name, would build a page with nothing to pick or with nameless options.
+  const nameless = schema.filter((entry) => typeof entry.key !== "string" || entry.key === "").length;
+  if (schema.length === 0 || nameless > 0) fail(`configKeys() in src/config.ts ${schema.length === 0 ? "lists no keys, so the page would have no options to offer" : `gives ${nameless} of ${schema.length} keys without a "key" name, so the page cannot name those options`}`);
   catalog = buildCatalog(schema);
 } catch (error) {
   fail(`the option catalog does not build from this claude-hud:\n${error.stack}`);
