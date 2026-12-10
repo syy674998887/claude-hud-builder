@@ -24,6 +24,9 @@ import { makeDemo, renderHud, SCENARIOS } from "../src/sim.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.dirname(HERE);
+// Planted in the HUD config and terminal width of the machine that builds the hosted page; neither may reach it.
+const BUILDER_MARK = `hudTestBuilderPrivate${process.pid}x${Date.now().toString(36)}`;
+const BUILDER_COLUMNS = 123;
 
 // ---------- one clock, time zone and locale for the page and for Node ----------
 
@@ -237,8 +240,8 @@ function pluginVersion(folder) {
 
 // ---------- building the pages ----------
 
-function build(args, label) {
-  const result = spawnSync(process.execPath, [path.join(REPO, "build.mjs"), ...args], { encoding: "utf8", cwd: REPO });
+function build(args, label, env = {}) {
+  const result = spawnSync(process.execPath, [path.join(REPO, "build.mjs"), ...args], { encoding: "utf8", cwd: REPO, env: { ...process.env, ...env } });
   for (const line of `${result.stdout}\n${result.stderr}`.split("\n")) {
     if (/^warning:/i.test(line.trim())) console.log(`note: building ${label}: ${line.trim()}`);
   }
@@ -1306,10 +1309,15 @@ async function viewChecks(session) {
 
 // ---------- the hosted page ----------
 
-/** Every path of this machine the hosted page could have picked up, in the HTML and in the modules it packs. */
+/**
+ * Every path of this machine the hosted page could have picked up, and the mark of the HUD config planted for its
+ * build, in the HTML, in the modules it packs and in the version.json published beside it.
+ */
 function machinePaths(file) {
   const html = fs.readFileSync(file, "utf8");
   let text = html;
+  const version = path.join(path.dirname(file), "version.json");
+  if (fs.existsSync(version)) text += "\n" + fs.readFileSync(version, "utf8");
   const map = /<script type="importmap">([\s\S]*?)<\/script>/.exec(html);
   if (map) {
     for (const url of Object.values(JSON.parse(map[1]).imports ?? {})) {
@@ -1326,7 +1334,7 @@ function machinePaths(file) {
       return place;
     }
   };
-  const candidates = new Set([pluginDir, real(pluginDir), REPO, real(REPO), os.homedir(), real(os.homedir()), process.cwd(), work, real(work)].map((place) => place.replace(/[\\/]+$/, "")));
+  const candidates = new Set([pluginDir, real(pluginDir), REPO, real(REPO), os.homedir(), real(os.homedir()), process.cwd(), work, real(work), BUILDER_MARK].map((place) => place.replace(/[\\/]+$/, "")));
   const found = [];
   for (const place of candidates) {
     if (place.length < 5) continue;
@@ -1343,7 +1351,9 @@ function machinePaths(file) {
 
 async function hostedChecks(session, file, fixtures) {
   const leaks = machinePaths(file);
-  check(INV.import, leaks.length === 0, () => `${session.name}: the hosted page contains paths of the machine that built it: ${leaks.join("; ")}`);
+  check(INV.import, leaks.length === 0, () => `${session.name}: the hosted page contains paths or the HUD config of the machine that built it: ${leaks.join("; ")}`);
+  const boot = await session.page.evaluate(`({ rawConfig: window.HUD_BUILDER.rawConfig, columns: window.HUD_BUILDER.columns, widths: window.__bt.$$("#width option").map((option) => Number(option.value)) })`);
+  check(INV.import, same(boot.rawConfig, {}) && boot.columns === null && !boot.widths.includes(BUILDER_COLUMNS), () => `${session.name}: the hosted page took the HUD config or the terminal width of the machine that built it: HUD_BUILDER.rawConfig is ${clip(J(boot.rawConfig), 300)}, HUD_BUILDER.columns ${J(boot.columns)}, the widths offered ${J(boot.widths)}`);
   const defaults = session.node.config.mergeConfig({});
   const pageDefaults = await session.page.evaluate("window.__builder.hud.mergeConfig({})");
   const base = await session.page.evaluate("window.HUD_BUILDER.base");
@@ -1440,11 +1450,11 @@ const intl = new Intl.DateTimeFormat().resolvedOptions();
 console.log(`claude-hud ${pluginVersion(pluginDir) ?? "(no version)"} at ${pluginDir}; Node ${process.version} in ${intl.locale}, ${intl.timeZone}; driver ${process.env.HUD_TEST_DRIVER || "test/chrome-driver.mjs"}`);
 
 /** Builds and opens one page, runs `body` on it, and closes it; a page that never opens fails `invariants`. */
-async function withPage(name, buildArgs, file, node, invariants, body) {
+async function withPage(name, buildArgs, file, node, invariants, body, buildEnv = {}) {
   let session;
   try {
     lastStep = `${name}: building`;
-    build(buildArgs, name);
+    build(buildArgs, name, buildEnv);
     session = await openSession(name, file, node);
   } catch (error) {
     for (const invariant of invariants) fail(invariant, `${name}: not checked, because the page could not be built or opened: ${error.message}`);
@@ -1474,6 +1484,12 @@ await withPage("local page", ["--plugin", pluginDir, "--config", fixtureFile, "-
     await group(session, INV.view, () => viewChecks(session));
   });
 
+// The machine that builds the hosted page has a HUD config and a terminal width of its own, found where the build
+// would find them anywhere (CLAUDE_CONFIG_DIR); the hosted page must carry neither.
+const builderDir = path.join(work, "builder-claude");
+fs.mkdirSync(path.join(builderDir, "plugins", "claude-hud"), { recursive: true });
+fs.writeFileSync(path.join(builderDir, "plugins", "claude-hud", "config.json"), JSON.stringify({ display: { customLine: BUILDER_MARK }, [BUILDER_MARK]: BUILDER_MARK }));
+fs.writeFileSync(path.join(builderDir, "plugins", "claude-hud", "heartbeat.json"), JSON.stringify({ columns: BUILDER_COLUMNS }));
 const hostedFile = path.join(work, "hosted", "index.html");
 await withPage("hosted page", ["--hosted", "--plugin", pluginDir, "--out", hostedFile], hostedFile, plugin, [INV.load, INV.import, INV.reload, INV.dnd],
   async (session) => {
@@ -1481,7 +1497,7 @@ await withPage("hosted page", ["--hosted", "--plugin", pluginDir, "--out", hoste
     await group(session, INV.current, () => startCurrent(session, {}));
     await group(session, INV.import, () => hostedChecks(session, hostedFile, fixtures));
     await group(session, INV.reload, () => emptyBoardChecks(session));
-  });
+  }, { CLAUDE_CONFIG_DIR: builderDir });
 
 // The doctored plugin: its keys are checked in Node first, so a failure says whether the copy or the page is at fault.
 let doctored = null;
