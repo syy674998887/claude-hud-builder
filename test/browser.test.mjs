@@ -1236,6 +1236,47 @@ async function dragChecks(session, baseRaw) {
   check(INV.dnd, same(snap.segments.filter((id) => id !== last), pieces.filter((id) => id !== last)), () => `${session.name}: dropping ${last} onto ${first} also moved other pieces: ${J(pieces)} became ${J(snap.segments)}`);
   await copyAndCheck(session, `after dragging ${last}`, baseRaw, INV.dnd);
 
+  // The detail panel's position buttons, the way to arrange without dragging: each moves the selected tag's block
+  // or piece one place, as a drop there would, and is disabled where there is no such place.
+  const places = await session.page.evaluate(`(() => { const b = window.__builder; const state = b.getState(); return b.catalog.tags.filter((tag) => b.model.isOn(state, tag.id)).map((tag) => ({ id: tag.id, ...b.model.place(state, tag) })); })()`);
+  const blockTag = places.find((place) => snap.rows.some((members, index) => index > 0 && members.length > 1 && members.includes(place.block))) ?? places.find((place) => snap.rows.flat().includes(place.block));
+  const pieceTag = places.find((place) => snap.segments.indexOf(place.segment) > 0);
+  const press = async (tagId, button, expected, now) => {
+    const result = await step(session, `${tagId}: position button ${button}`, `bt.palette(${J(tagId)})[0].click(); const button = bt.$(${J(`#detail-body [${button}]`)}); if (!button) throw new Error(${J(`the detail panel of ${tagId} has no [${button}] button`)}); if (button.disabled) return "disabled"; button.click(); return "clicked";`);
+    check(INV.dnd, result.value === (expected === null ? "disabled" : "clicked"), () => `${session.name}: ${tagId}'s [${button}] button is ${result.value} where ${expected === null ? "there is no place to move to" : "there is one"}`);
+    check(INV.dnd, same(now(result.snap), expected ?? now(snap)), () => `${session.name}: after ${tagId}'s [${button}] button the board is ${J(now(result.snap))}, not ${J(expected ?? now(snap))}`);
+    snap = result.snap;
+  };
+  if (blockTag) {
+    const block = blockTag.block;
+    // Split first, so that the join that follows has a row other than the first one to join.
+    for (const action of ["split", "join", "up", "down", "up"]) {
+      const current = snap.rows;
+      const at = current.findIndex((members) => members.includes(block));
+      const alone = current[at].length === 1;
+      const rest = current.map((members) => members.filter((id) => id !== block));
+      const put = (list, index) => [...list.slice(0, index), [block], ...list.slice(index)];
+      const kept = rest.filter((members) => members.length > 0);
+      const expected = {
+        join: at === 0 ? null : rest.map((members, index) => (index === at - 1 ? [...members, block] : members)).filter((members) => members.length > 0),
+        split: alone ? null : put(rest, at + 1),
+        up: alone ? (at === 0 ? null : put(kept, at - 1)) : put(rest, at),
+        down: alone ? (at === current.length - 1 ? null : put(kept, at + 1)) : put(rest, at + 1)
+      }[action];
+      await press(blockTag.id, `data-move-block="${action}"`, expected, (state) => state.rows);
+    }
+  }
+  if (pieceTag) {
+    for (const [direction, offset] of [["left", -1], ["right", 1]]) {
+      const order = snap.segments;
+      const at = order.indexOf(pieceTag.segment);
+      const to = at + offset;
+      const expected = to < 0 || to >= order.length ? null : order.map((id, index) => (index === at ? order[to] : index === to ? order[at] : id));
+      await press(pieceTag.id, `data-move-seg="${direction}"`, expected, (state) => state.segments);
+    }
+  }
+  check(INV.dnd, blockTag !== undefined && pieceTag !== undefined, () => `${session.name}: no tag on the board to try the position buttons with (rows ${J(snap.rows)}, pieces ${J(snap.segments)})`);
+
   // The single-line layout has no rows to arrange: the board says so and keeps only the first-line pieces.
   const layout = await session.page.evaluate("window.__bt.layoutSwitch()");
   if (!check(INV.dnd, layout !== null, `${session.name}: no global choice switches to the single-line layout`)) return;
