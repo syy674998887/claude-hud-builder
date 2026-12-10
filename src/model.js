@@ -299,6 +299,9 @@ export function createModel({ base, allKeys, catalog, check, rawConfig, merge })
     const { before, after, rowBefore, rowAfter, end, tail: toTail } = target ?? {};
     const anchor = before ?? after ?? rowBefore ?? rowAfter;
     if (anchor === blockId) return;
+    // Only an element that prints last while no order lists it has a place there. Taking any other off the
+    // rows would leave its tag switched on but undrawn, which the page offers no way back from.
+    if (toTail && !tailIds.includes(blockId)) return;
     removeBlock(state, blockId);
     if (toTail) {
       sync(state);

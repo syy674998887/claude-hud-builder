@@ -370,6 +370,11 @@ function checkMove(ctx, before, state, blockId, target, where) {
     if (!same(state, before)) problem("changes the state although the element is its own anchor");
     return;
   }
+  if (target.tail && !catalog.blocks.find((block) => block.id === blockId)?.tail) {
+    // The last lines only take the elements that print there by themselves; the page offers them to no other.
+    if (!same(state, before)) problem("changes the state although this element has no place on the last lines");
+    return;
+  }
   const { rows } = state;
   const gone = dropped(ctx, state);
   const kept = catalog.blocks.find((block) => block.firstLine)?.id ?? catalog.blocks[0]?.id;
