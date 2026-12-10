@@ -460,10 +460,18 @@ export function createModel({ base, allKeys, catalog, check, rawConfig, merge })
   function adopt(saved) {
     if (!isObject(saved)) return empty();
     const state = fromCurrent();
+    // A value that cannot even be compared (nested deeper than JSON.stringify goes, say) is dropped like a refused one.
+    const fits = (test) => {
+      try {
+        return test();
+      } catch {
+        return false;
+      }
+    };
     if (isObject(saved.opts)) {
       for (const [key, value] of Object.entries(saved.opts)) {
         if (!keys.has(key) || board.has(key) || files.has(key)) continue;
-        if (check && check(key, value) !== null) continue;
+        if (!fits(() => (check ? check(key, value) === null : same(value, value)))) continue;
         put(state, key, value);
       }
     }
@@ -482,7 +490,7 @@ export function createModel({ base, allKeys, catalog, check, rawConfig, merge })
     state.segments = Array.isArray(saved.segments) ? complete(saved.segments, layout) : drawnOrder(baseList("projectLineOrder"), layout);
     if (Array.isArray(saved.rightAlign)) state.rightAlign = [...new Set(saved.rightAlign.filter((id) => blockIds.includes(id)))];
     for (const [key, { field }] of pseudo) {
-      if (Object.hasOwn(saved, field) && choicesOf(key).some((value) => same(value, saved[field]))) state[field] = clone(saved[field]);
+      if (Object.hasOwn(saved, field) && fits(() => choicesOf(key).some((value) => same(value, saved[field])))) state[field] = clone(saved[field]);
     }
     sync(state);
     return state;

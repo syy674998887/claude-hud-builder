@@ -745,6 +745,12 @@ for (const [index, ctx] of contexts.entries()) {
     checkAdopted(ctx, adopted, "a state saved by the previous page");
     checkState(ctx, adopted, "a state saved by the previous page", VIEWS);
   }
+  // Values nested deeper than JSON.stringify goes are dropped like any other value the page cannot use.
+  const deep = Array.from({ length: 10000 }).reduce((inner) => [inner], []);
+  const fields = catalog.tags.flatMap((tag) => tag.options).filter((option) => option.key.startsWith("@")).map((option) => option.key.slice(1));
+  const nested = { opts: Object.fromEntries(allKeys.map((key) => [key, deep])), ...Object.fromEntries(fields.map((field) => [field, deep])) };
+  const unnested = attempt(INV.throws, `${name}: adopting a state with values nested 10000 deep`, () => model.adopt(nested));
+  if (unnested && !same(model.flat(unnested), model.flat(model.fromCurrent()))) fail(INV.actions, `${name}: adopting a state with values nested 10000 deep is not the HUD as it is`);
   ctx.walked = walk(ctx, mulberry32(seed + index), 300);
 }
 
