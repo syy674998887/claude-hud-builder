@@ -8,6 +8,16 @@ const NUMBER = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/;
 const WORD = /^(?:true|false|null)\b/;
 const SEPARATOR = " | ";
 
+/** The value a literal spells, or undefined when it is no JSON (`08`, `"\d"`) or no finite number (`1e999`). */
+function literal(text) {
+  try {
+    const value = JSON.parse(text);
+    return typeof value === "number" && !Number.isFinite(value) ? undefined : value;
+  } catch {
+    return undefined;
+  }
+}
+
 /** `"a" | 1 | true` as [ "a", 1, true ], or null when the text is anything else. */
 function literals(text) {
   const values = [];
@@ -15,7 +25,9 @@ function literals(text) {
   while (true) {
     const match = STRING.exec(rest) ?? NUMBER.exec(rest) ?? WORD.exec(rest);
     if (!match) return null;
-    values.push(JSON.parse(match[0]));
+    const value = literal(match[0]);
+    if (value === undefined) return null;
+    values.push(value);
     rest = rest.slice(match[0].length);
     if (rest === "") return values;
     if (!rest.startsWith(SEPARATOR)) return null;

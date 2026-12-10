@@ -643,6 +643,8 @@ function doctor(schema, catalog) {
   add("display.zzFooRatio", 0.5, "a number from 0 to 1");
   add("display.zzFooThing", { anything: true }, "a shape nobody describes");
   add("display.zzFooBool", true, "true | false");
+  // Words that start the way a list of values does but are none.
+  add("display.zzFooTime", "09:00", "09:00 to 17:00, as \"HH:MM\"");
   plan.elements = elements;
   plan.segments = segments;
   return { schema: kept, plan };
@@ -698,7 +700,7 @@ function synthetic() {
   expect(gadget?.auto && gadget.flag === "display.showZzGadget", `the new first-line piece ${plan.addedSegment} has no auto tag switched by display.showZzGadget (got ${json(gadget)})`);
   expect(fake.groups.some((group) => group.id === "unsorted"), "the 未归类 group is missing although there are auto tags");
   expect(noted("auto-tag", mentions(plan.addedBlock)) && noted("unknown-segment", mentions(plan.addedSegment)), "the new element and piece are not in the drift notes");
-  const types = { "display.zzFooMode": "enum", "display.zzFooCount": "number", "display.zzFooRatio": "number", "display.zzFooThing": "json", "display.zzFooBool": "enum" };
+  const types = { "display.zzFooMode": "enum", "display.zzFooCount": "number", "display.zzFooRatio": "number", "display.zzFooThing": "json", "display.zzFooBool": "enum", "display.zzFooTime": "json" };
   for (const [key, type] of Object.entries(types)) {
     const option = fake.unsorted.find((entry) => entry.key === key);
     expect(option?.type === type, `${key} should be listed under 未归类 with a ${type} control (got ${json(option)})`);
