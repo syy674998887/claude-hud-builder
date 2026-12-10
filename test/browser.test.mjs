@@ -1367,7 +1367,14 @@ async function viewChecks(session) {
     check(INV.view, snap.scenario === scenario.id, () => `${session.name}: after clicking scenario ${scenario.id} the page marks ${J(snap.scenario)}`);
   }
   const themes = await session.page.evaluate(`window.__bt.$$("[data-theme]").map((element) => element.dataset.theme)`);
-  for (const theme of themes) await step(session, `terminal theme ${theme}`, `bt.$$("[data-theme]").find((element) => element.dataset.theme === ${J(theme)}).click();`);
+  // Each terminal theme is marked when picked and gives the preview a background of its own.
+  const backgrounds = {};
+  for (const theme of themes) {
+    const { value, snap } = await step(session, `terminal theme ${theme}`, `bt.$$("[data-theme]").find((element) => element.dataset.theme === ${J(theme)}).click(); return getComputedStyle(bt.$("#preview")).backgroundColor;`);
+    check(INV.view, snap.theme === theme, () => `${session.name}: after clicking terminal theme ${theme} the page marks ${J(snap.theme)}`);
+    backgrounds[theme] = value;
+  }
+  check(INV.view, new Set(Object.values(backgrounds)).size === themes.length, () => `${session.name}: the terminal themes do not each give the preview its own background: ${J(backgrounds)}`);
 }
 
 // ---------- the hosted page ----------
