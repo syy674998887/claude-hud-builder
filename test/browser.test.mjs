@@ -390,6 +390,7 @@ const HELPERS = String.raw`(() => {
     const pressed = $$("#scenarios [data-scenario]").filter((element) => element.getAttribute("aria-pressed") === "true");
     const theme = $$("[data-theme]").filter((element) => element.getAttribute("aria-pressed") === "true");
     const detailRemove = $("#detail-body [data-remove]");
+    const board = root("#board-body");
     return {
       errorCount: window.__errors.length,
       errors: window.__errors.slice(seenErrors),
@@ -405,6 +406,14 @@ const HELPERS = String.raw`(() => {
       expanded: model.expanded(state),
       rows: model.expanded(state) ? model.visibleRows(state) : null,
       segments: model.activeSegments(state),
+      tail: model.expanded(state) ? model.tail(state) : [],
+      // What the board and the palette show, read from the page itself rather than from the model.
+      shown: {
+        rows: $$("[data-row-last]", board).map((row) => $$("[data-block]", row).map((element) => element.dataset.block)),
+        tail: $$("[data-tail] [data-block]", board).map((element) => element.dataset.block),
+        pieces: $$("[data-seg]", board).map((element) => element.dataset.seg),
+        removable: $$("#palette-body [data-remove]").map((element) => element.dataset.remove)
+      },
       values,
       scenario: pressed.length === 1 ? pressed[0].dataset.scenario : null,
       width: Number(root("#width").value),
@@ -539,6 +548,13 @@ async function verify(session, label, snap) {
   const anything = snap.on.length > 0;
   check(inv, snap.copyDisabled === !anything, () => `${where}: #copy is ${snap.copyDisabled ? "disabled" : "enabled"} with ${snap.on.length} tags on`);
   check(inv, anything ? snap.trayN === String(snap.diff.length) : snap.trayN === null, () => `${where}: #tray-n says ${J(snap.trayN)} with ${snap.on.length} tag(s) on and ${snap.diff.length} change(s)`);
+
+  // The board and the palette show what the page's model holds: the rows, the last row and the first-line pieces in
+  // their order, and a remove button in the palette for exactly the tags that are on.
+  const rows = snap.expanded ? snap.rows : [];
+  check(inv, same(snap.shown.rows, rows) && same(snap.shown.tail, snap.tail), () => `${where}: the board shows the rows ${J(snap.shown.rows)} and the last row ${J(snap.shown.tail)}, but the page's model has ${J(rows)} and ${J(snap.tail)}`);
+  check(inv, same(snap.shown.pieces, snap.segments), () => `${where}: the board shows the first-line pieces ${J(snap.shown.pieces)}, but the page's model has ${J(snap.segments)}`);
+  check(inv, same([...snap.shown.removable].sort(), [...snap.on].sort()), () => `${where}: the palette has remove buttons for ${J(snap.shown.removable)}, but the tags on are ${J(snap.on)}`);
 
   // The preview is what claude-hud itself draws for the config the page holds.
   if (!check(inv, snap.scenario !== null, () => `${where}: no scenario button is marked as pressed`)) return;
