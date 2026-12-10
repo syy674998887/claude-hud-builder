@@ -242,27 +242,6 @@ function checkState(ctx, state, where, views) {
     return preview;
   });
   if (previews[0]) checkBoard(ctx, state, out.raw, previews[0], where, views[0]);
-  if (previews[0] && views.length === VIEWS.length) checkOffTags(ctx, state, out.flat, previews[0], where, views[0]);
-}
-
-/** A tag the page calls off draws nothing: taking it away leaves the drawing as it is. */
-function checkOffTags(ctx, state, flat, drawn, where, view) {
-  const { model } = ctx;
-  const firstLine = ctx.catalog.blocks.find((block) => block.firstLine)?.id;
-  const firstListed = state.rows.some((row) => row.includes(firstLine));
-  for (const tag of ctx.catalog.tags) {
-    if (model.isOn(state, tag.id)) continue;
-    // Known gap, not checked here: the plugin draws git's list of changed files on a line of its own after the
-    // rows, whether or not the first line is listed, while the page counts every first-line piece as off then.
-    const filesLine = tag.options.some((option) => option.key === "gitStatus.showFileStats");
-    if (model.expanded(state) && !firstListed && model.place(state, tag).segment !== undefined && filesLine) continue;
-    const without = structuredClone(state);
-    if (!act(ctx, `removing tag ${tag.id}`, () => model.removeTag(without, tag.id))) continue;
-    const config = attempt(ctx.as(INV.throws), `${ctx.name}, ${where}: reading the config without tag ${tag.id}`, () => (same(model.flat(without), flat) ? null : model.raw(without)));
-    if (!config) continue;
-    const lines = attempt(ctx.as(INV.actions), `${ctx.name}, ${where}, ${view.name}: rendering the config without tag ${tag.id}`, () => draw(config, view));
-    if (lines && !same(lines, drawn)) fail(ctx.as(INV.actions), `${ctx.name}, ${where}, ${view.name}: the page says tag ${tag.id} is off, but taking it away changes what is drawn: ${firstDifference(drawn, lines)}`);
-  }
 }
 
 /**

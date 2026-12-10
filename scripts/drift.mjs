@@ -94,6 +94,43 @@ for (const tag of catalog.tags) {
   }
 }
 
+// ---------- reaches-elsewhere ----------
+
+// The page shows a tag as off while its element, or the first line it sits on, is not on the board, even when
+// its keys are still switched on (a config can be like that). That is only accurate when those keys change
+// nothing then. The plugin reads a few switches outside their own element; the overlay marks the tags that
+// have one with `elsewhere`. A tag that does so unmarked is reported, and so is a mark that no longer shows.
+const firstLine = catalog.blocks.find((block) => block.firstLine)?.id;
+for (const tag of catalog.tags) {
+  // One try with the tag as it is added, then one for each value of each of its own choices.
+  const variants = [null, ...tag.options.flatMap((option) => (option.type === "enum" ? option.choices.map(([value]) => [option.key, value]) : []))];
+  const reaches = variants.some((variant) => {
+    const parked = structuredClone(full);
+    if (variant) model.setOption(parked, variant[0], variant[1]);
+    const home = model.place(parked, tag, "expanded").block ?? firstLine;
+    // A tag that sits in its own element just by being listed there cannot be both there and unlisted.
+    if (home === undefined || (home === tag.block && tag.blockWhen?.key.startsWith("@"))) return false;
+    parked.rows = parked.rows.map((row) => row.filter((id) => id !== home)).filter((row) => row.length > 0);
+    // Elements that print last unless placed stay on without a row.
+    if (parked.rows.length === 0 || model.isOn(parked, tag.id)) return false;
+    const off = structuredClone(parked);
+    model.removeTag(off, tag.id);
+    return VIEWS.some((view) => !same(draw(model.raw(parked), view), draw(model.raw(off), view)));
+  });
+  if (reaches && !tag.elsewhere) {
+    items.push({
+      kind: "reaches-elsewhere", id: tag.id,
+      detail: `标签「${tag.title}」的位置不在版面上时，它的开关仍然会改变预览里别的地方。页面这时把它显示成没加，覆盖层里还没有给它标 elsewhere。`
+    });
+  }
+  if (!reaches && tag.elsewhere) {
+    items.push({
+      kind: "stale-overlay", id: tag.id,
+      detail: `覆盖层给标签「${tag.title}」标了 elsewhere（它的开关会改变别的地方），但在演示里已经看不出这种影响。`
+    });
+  }
+}
+
 // ---------- render-context ----------
 
 /** The top-level fields of the plugin's RenderContext type, read from its source. */
@@ -204,6 +241,7 @@ const HEADINGS = {
   "unlabeled-value": "没有中文说明的取值",
   "untranslated": "没有中文名称的设置",
   "silent-tag": "在所有演示场景里都画不出东西的标签",
+  "reaches-elsewhere": "开关会影响别处、覆盖层还没标出来的标签",
   "render-context": "演示数据和插件的 RenderContext 对不上",
   "segment-mismatch": "第一行片段的默认顺序和插件不一致"
 };

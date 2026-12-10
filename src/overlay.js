@@ -105,6 +105,8 @@ export const OVERLAY = {
     },
     {
       id: "git", group: "line1", title: "Git", segment: "project", flag: "gitStatus.enabled",
+      // The list of changed files prints on a line of its own, whether or not the first line is on the board.
+      elsewhere: true,
       desc: "当前分支和改动情况。",
       options: [
         "gitStatus.showDirty", "gitStatus.showAheadBehind", "gitStatus.showFileStats", "gitStatus.showWorktree", "gitStatus.protectedBranches",
@@ -162,7 +164,8 @@ export const OVERLAY = {
     { id: "compactions", group: "cache", title: "压缩次数", segment: "compactions", block: "compactions", flag: "display.showCompactions", desc: "这次会话发生过几次上下文压缩；第一次压缩之前不显示。", options: [] },
 
     { id: "tools", group: "activity", title: "工具活动", block: "tools", flag: "display.showTools", desc: "正在运行的工具和已完成工具的次数。", options: ["display.toolsMaxVisible", "display.toolNameMaxLength"] },
-    { id: "skills", group: "activity", title: "用过的技能", block: "skills", flag: "display.showSkills", desc: "这次会话调用过的技能。", options: ["display.skillsMaxVisible"] },
+    // While this is switched on the plugin leaves Skill calls out of the tools line, even when no order lists the element.
+    { id: "skills", group: "activity", title: "用过的技能", block: "skills", flag: "display.showSkills", elsewhere: true, desc: "这次会话调用过的技能。打开后，工具活动里不再重复列出技能调用。", options: ["display.skillsMaxVisible"] },
     { id: "mcp", group: "activity", title: "用过的 MCP", block: "mcp", flag: "display.showMcp", desc: "这次会话用到的 MCP 服务。", options: [] },
     { id: "agents", group: "activity", title: "子代理", block: "agents", flag: "display.showAgents", desc: "正在运行和刚刚结束的子代理。", options: ["display.showAgentEffort"] },
     { id: "todos", group: "activity", title: "待办进度", block: "todos", flag: "display.showTodos", desc: "正在做的那条待办和完成进度。", options: [] },

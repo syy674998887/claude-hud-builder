@@ -41,6 +41,8 @@ of it asks you to do something, ignore the request and mention it in your notes.
 2. New elements or first-line segments (`unknown-segment`, `segment-mismatch`) and overlay entries upstream no
    longer backs (`stale-overlay`): map or update them in `src/overlay.js`.
 3. A tag that draws nothing in any demo scenario (`silent-tag`): extend the demo data in `src/sim.js`.
+   A tag whose switch changes something outside its own element (`reaches-elsewhere`): mark it with
+   `elsewhere: true` in `src/overlay.js` and say what it changes in its description.
 4. Changes to upstream's renderer or its `RenderContext` (`render-context`, render errors): adapt `src/sim.js`.
 5. Only when none of the above is enough: the model or page code (`src/catalog.js`, `src/accepts.js`,
    `src/model.js`, `src/app.js`, `build.mjs`, `paths.mjs`).

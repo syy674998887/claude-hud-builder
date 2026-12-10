@@ -309,6 +309,8 @@ export function buildCatalog(schema, overlay = OVERLAY) {
     }
     if (wanted.fixed) tag.fixed = true;
     if (wanted.compactAlways) tag.compactAlways = true;
+    // Its keys also change something outside its own place; the drift report looks for tags that do so unannounced.
+    if (wanted.elsewhere) tag.elsewhere = true;
 
     tag.options = [];
     for (const key of wanted.options ?? []) {
