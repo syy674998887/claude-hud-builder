@@ -4,6 +4,8 @@ const NAMED = { 30: "black", 31: "red", 32: "green", 33: "yellow", 34: "blue", 3
 const BASE16 = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white", "gray", "bred", "bgreen", "byellow", "bblue", "bmagenta", "bcyan", "bwhite"];
 
 export function xterm256(n) {
+  // The first 16 are the terminal's own palette, which the page keeps as theme variables.
+  if (n < 16) return `var(--t-${BASE16[n]})`;
   if (n >= 232) {
     const level = 8 + 10 * (n - 232);
     return `rgb(${level},${level},${level})`;
@@ -14,7 +16,7 @@ export function xterm256(n) {
 }
 
 export const escapeHtml = (text) =>
-  String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 
 export const stripAnsi = (text) =>
   text.replace(/\x1b\]8;;[^\x1b\x07]*(?:\x1b\\|\x07)/g, "").replace(/\x1b\[[0-9;]*m/g, "");
