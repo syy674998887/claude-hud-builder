@@ -254,7 +254,8 @@ function checkOffTags(ctx, state, flat, drawn, where, view) {
     if (model.isOn(state, tag.id)) continue;
     // Known gap, not checked here: the plugin draws git's list of changed files on a line of its own after the
     // rows, whether or not the first line is listed, while the page counts every first-line piece as off then.
-    if (model.expanded(state) && !firstListed && model.place(state, tag).segment !== undefined) continue;
+    const filesLine = tag.options.some((option) => option.key === "gitStatus.showFileStats");
+    if (model.expanded(state) && !firstListed && model.place(state, tag).segment !== undefined && filesLine) continue;
     const without = structuredClone(state);
     if (!act(ctx, `removing tag ${tag.id}`, () => model.removeTag(without, tag.id))) continue;
     const config = attempt(ctx.as(INV.throws), `${ctx.name}, ${where}: reading the config without tag ${tag.id}`, () => (same(model.flat(without), flat) ? null : model.raw(without)));
