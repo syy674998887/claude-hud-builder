@@ -184,7 +184,13 @@ try {
   const now = Date.now();
   const demo = makeDemo(now);
   for (const state of [current, model.empty(), everything]) {
-    for (const scenario of SCENARIOS) renderHud(hud, model.raw(state), { demo, patch: scenario.patch(now), width: 140, now });
+    for (const scenario of SCENARIOS) {
+      const lines = renderHud(hud, model.raw(state), { demo, patch: scenario.patch(now), width: 140, now });
+      // The page draws what it gets as a list of lines; anything else breaks it at the first change.
+      if (!Array.isArray(lines) || !lines.every((line) => typeof line === "string")) {
+        throw new Error(`renderLines() gave no list of lines in scenario ${scenario.id} (got ${Array.isArray(lines) ? "a list holding something other than text" : typeof lines})`);
+      }
+    }
   }
   // "Start from my current config" must show no changes; if it does, the page misreads this config.
   const changed = model.diff(current).map(([key]) => key);
