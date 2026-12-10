@@ -1,2 +1,5 @@
 .DS_Store
 claude-hud-builder.html
+site/
+.upstream/
+.repair/

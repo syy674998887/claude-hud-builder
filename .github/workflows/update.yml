@@ -1,0 +1,277 @@
+# Layer 2: every day, build the page against the latest claude-hud release, check it, and publish it to GitHub
+# Pages when every hard check passes. When a hard check fails, the site keeps serving the last good build and
+# one issue says why; drift is only reported. Only this workflow publishes the site.
+#
+# Before the owner's one-time setup (README), every job that needs it skips with a notice instead of failing:
+# no Pages yet means no deploy, no model secret means no repair.
+name: Update
+
+on:
+  schedule:
+    # Daily at 05:37 UTC, away from the top of the hour when scheduled runs queue up.
+    - cron: "37 5 * * *"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "上游 claude-hud 的标签、分支或提交（留空 = 最新发布）。填了的话只构建和发布，不改 issue，也不自动修复。"
+        type: string
+        default: ""
+      deploy:
+        description: "检查全部通过后发布到 GitHub Pages"
+        type: boolean
+        default: true
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: update-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Runs upstream code and this repository's checks with a read-only token and no secrets.
+  build:
+    name: Build and check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.upstream.outputs.commit }}
+      version: ${{ steps.upstream.outputs.version }}
+      hard: ${{ steps.checks.outputs.hard }}
+      drift: ${{ steps.checks.outputs.drift }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Fetch claude-hud
+        id: upstream
+        env:
+          UPSTREAM_REF: ${{ inputs.ref }}
+        run: node scripts/upstream.mjs --dest "$RUNNER_TEMP/claude-hud" --ref="$UPSTREAM_REF"
+
+      # The hosted build runs last, after the tests, so nothing a test writes can end up in the published site.
+      - name: Check, report drift and build the site
+        id: checks
+        env:
+          UPSTREAM_COMMIT: ${{ steps.upstream.outputs.commit }}
+          UPSTREAM_VERSION: ${{ steps.upstream.outputs.version }}
+          UPSTREAM_DATE: ${{ steps.upstream.outputs.date }}
+        run: >-
+          node scripts/checks.mjs --plugin "$RUNNER_TEMP/claude-hud" --report "$RUNNER_TEMP/report"
+          --commit "$UPSTREAM_COMMIT" --version "$UPSTREAM_VERSION" --date "$UPSTREAM_DATE"
+          invariants browser drift build
+
+      - name: Upload the report
+        if: always() && steps.checks.outcome != 'skipped'
+        uses: actions/upload-artifact@v7
+        with:
+          name: report
+          path: ${{ runner.temp }}/report/
+          retention-days: 30
+          if-no-files-found: ignore
+
+      - name: Upload the site for GitHub Pages
+        if: steps.checks.outputs.hard == 'pass'
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: site/
+
+      - name: Fail when a hard check failed
+        if: steps.checks.outputs.hard != 'pass'
+        env:
+          FAILED: ${{ steps.checks.outputs.failed }}
+        run: |
+          echo "::error::有硬性检查没通过：${FAILED:-检查没能运行}。网站不更新，详情见任务摘要。"
+          exit 1
+
+  # Is GitHub Pages switched on, with GitHub Actions as its source? Skips the deploy with a notice when not.
+  pages:
+    name: Check GitHub Pages
+    needs: build
+    if: >-
+      (github.event_name == 'schedule' || github.ref_name == github.event.repository.default_branch)
+      && (github.event_name != 'workflow_dispatch' || inputs.deploy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      ready: ${{ steps.pages.outputs.ready }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Read the Pages settings
+        id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/pages-ready.mjs
+
+  # Publishes the artifact the build job uploaded; runs no repository or upstream code.
+  deploy:
+    name: Publish to GitHub Pages
+    needs: [build, pages]
+    if: needs.pages.outputs.ready == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  # Opens, updates or closes the failure issue and the drift board. Reads the build job's report as data only.
+  # Skipped for runs pinned to an upstream ref and for branches other than the default one.
+  report:
+    name: Update the issues
+    needs: [build, pages, deploy]
+    if: >-
+      always()
+      && (needs.build.result == 'success' || needs.build.result == 'failure')
+      && (github.event_name == 'schedule' || github.ref_name == github.event.repository.default_branch)
+      && !inputs.ref
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Download the report
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: report
+          path: ${{ runner.temp }}/report
+
+      - name: Update the issues
+        env:
+          REPORT_DIR: ${{ runner.temp }}/report
+          DEPLOY_RESULT: ${{ needs.deploy.result }}
+          PAGES_READY: ${{ needs.pages.outputs.ready }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/report.mjs
+
+  # A public repository's schedule stops after 60 days without activity; re-enabling the workflow keeps it on.
+  keepalive:
+    name: Keep the schedule on
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Re-enable this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh api --method PUT "repos/$GITHUB_REPOSITORY/actions/workflows/update.yml/enable" --silent; then
+            echo "定时运行保持开启。"
+          else
+            echo "::warning::没能刷新定时运行的开启状态。仓库 60 天没有活动时，GitHub 可能会暂停定时运行，到 Actions 页面重新启用即可。"
+          fi
+
+  # Starts the repair workflow at most once per upstream commit, only when a hard check failed or drift exists,
+  # a model secret is set and the repository variable AUTO_REPAIR is not off.
+  repair-gate:
+    name: Decide on a repair
+    needs: [build, report]
+    if: >-
+      always()
+      && (needs.build.result == 'success' || needs.build.result == 'failure')
+      && vars.AUTO_REPAIR != 'off'
+      && (github.event_name == 'schedule' || github.ref_name == github.event.repository.default_branch)
+      && !inputs.ref
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+      commit: ${{ steps.gate.outputs.commit }}
+      reason: ${{ steps.gate.outputs.reason }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Download the report
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: report
+          path: ${{ runner.temp }}/report
+
+      - name: Decide
+        id: gate
+        env:
+          REPORT_DIR: ${{ runner.temp }}/report
+          AUTO_REPAIR: ${{ vars.AUTO_REPAIR }}
+          HAS_CREDENTIAL: ${{ secrets.ANTHROPIC_API_KEY != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/repair-gate.mjs
+
+  # The repair workflow only ever opens a pull request (or leaves a comment); it never publishes the site.
+  # A job that calls a reusable workflow cannot set timeout-minutes; every job inside repair.yml has its own.
+  repair:
+    name: Repair
+    needs: repair-gate
+    if: always() && needs.repair-gate.outputs.run == 'true'
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    uses: ./.github/workflows/repair.yml
+    with:
+      ref: ${{ needs.repair-gate.outputs.commit }}
+      reason: ${{ needs.repair-gate.outputs.reason }}
+    secrets:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
