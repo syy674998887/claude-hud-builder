@@ -981,12 +981,19 @@ async function importChecks(session, fixtures, builtBase) {
     const answer = await session.page.evaluate(`window.__builder.importConfig(${J(text)})`);
     check(INV.import, answer && answer.ok === false && Array.isArray(answer.problems) && answer.problems.length > 0, () => `${session.name}: importConfig(${label}) answered ${J(answer)}`);
   }
-  // Clearing goes back to the config the page was built from.
-  const { snap } = await step(session, "clear the imported config", `bt.click("#import-clear"); bt.click("#start-current");`);
-  check(INV.import, same(snap.raw, baseline.raw), () => `${session.name}: after #import-clear and start from current the config is not the built-in one: first difference at ${firstDifference(snap.raw, baseline.raw)}`);
-  const base = await session.page.evaluate("window.__builder.model.flat(window.__builder.model.fromCurrent())");
+  // Clearing goes back to the config the page was built from, also after a reload; the config cleared is one that
+  // differs from the built-in one, so that a clear which leaves it saved shows.
+  const other = fixtures.find(([, raw]) => !same(session.node.config.mergeConfig(structuredClone(raw)), builtBase));
+  if (other) await importText(session, `import ${other[0]} again before clearing`, JSON.stringify(other[1], null, 2));
   const expected = Object.fromEntries(session.node.allKeys.map((key) => [key, getPath(builtBase, key)]));
-  check(INV.import, same(base, expected), () => `${session.name}: after #import-clear the base is not the built-in one: first difference at ${firstDifference(base, expected)}`);
+  for (const reload of [false, true]) {
+    const when = reload ? "after #import-clear and a reload" : "after #import-clear";
+    if (reload) await reloadSession(session);
+    const { snap } = await step(session, reload ? "reload after clearing the imported config" : "clear the imported config", reload ? click("#start-current") : `bt.click("#import-clear"); bt.click("#start-current");`);
+    check(INV.import, same(snap.raw, baseline.raw), () => `${session.name}: ${when} and start from current the config is not the built-in one: first difference at ${firstDifference(snap.raw, baseline.raw)}`);
+    const base = await session.page.evaluate("window.__builder.model.flat(window.__builder.model.fromCurrent())");
+    check(INV.import, same(base, expected), () => `${session.name}: ${when} the base is not the built-in one: first difference at ${firstDifference(base, expected)}`);
+  }
 }
 
 // ---------- 9: reload ----------
