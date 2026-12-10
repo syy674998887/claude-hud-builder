@@ -430,6 +430,20 @@ function checkPiece(ctx, before, state, segmentId, beforeId, where) {
   }
 }
 
+/** Switching the layout keeps what was moved on the first line: two pieces the old layout puts the other way round stay in their order. */
+function checkRelayout(ctx, before, state, where) {
+  const native = ctx.catalog.segmentOrder[ctx.model.expanded(before) ? "expanded" : "compact"];
+  for (const [index, piece] of before.segments.entries()) {
+    for (const later of before.segments.slice(index + 1)) {
+      if (native.indexOf(piece) < native.indexOf(later) || !state.segments.includes(piece) || !state.segments.includes(later)) continue;
+      if (state.segments.indexOf(piece) > state.segments.indexOf(later)) {
+        fail(ctx.as(INV.actions), `${ctx.name}, ${where}: piece ${piece} was moved before ${later}, and switching the layout puts it back after: ${json(before.segments)} became ${json(state.segments)}`);
+        return;
+      }
+    }
+  }
+}
+
 // ---------- the sweeps ----------
 
 /** Every tag added, every value of each of its options tried, then the tag removed again. */
@@ -461,10 +475,21 @@ function sweepTags(ctx, start, label) {
         check(`${tag.id}: ${optionKey}=${json(value)}`);
       }
     }
+    // The keys a tag clears when it goes can each draw it alone (today's spend without the session's cost, the
+    // account without the plan), so they are on when it goes, and with one of them on it is on.
+    const lingering = Object.entries(tag.off ?? {})
+      .map(([key, off]) => [key, options.find((entry) => entry.key === key)?.values.find((value) => !same(value, off))])
+      .filter(([, value]) => value !== undefined);
+    for (const [key, value] of lingering) act(ctx, `setting ${key}=${json(value)}`, () => model.setOption(state, key, value));
     act(ctx, `removing tag ${tag.id}`, () => model.removeTag(state, tag.id));
     check(`removed ${tag.id}`);
     if (model.isOn(state, tag.id) !== (fixedInCompact && tag.compactAlways === true)) {
       fail(ctx.as(INV.actions), `${ctx.name}, ${label}: after removing tag ${tag.id} the page says it is ${model.isOn(state, tag.id) ? "on" : "off"}`);
+    }
+    for (const [key, value] of lingering) {
+      act(ctx, `setting ${key}=${json(value)}`, () => model.setOption(state, key, value));
+      checkState(ctx, state, `${label}, ${key}=${json(value)} with tag ${tag.id} taken away`, VIEWS);
+      act(ctx, `removing tag ${tag.id}`, () => model.removeTag(state, tag.id));
     }
   }
   for (const { key, values, tag } of options) {
@@ -628,7 +653,8 @@ function walk(ctx, random, steps) {
       if (layouts.length === 0) continue;
       const layout = pick(layouts);
       label = `layout ${layout}`;
-      act(ctx, label, () => model.setOption(state, "lineLayout", layout));
+      const was = structuredClone(state);
+      if (act(ctx, label, () => model.setOption(state, "lineLayout", layout))) checkRelayout(ctx, was, state, `walk step ${step}`);
     } else {
       label = "start over";
       state = random() < 0.5 ? model.empty() : model.fromCurrent();
@@ -717,6 +743,16 @@ for (const [index, ctx] of contexts.entries()) {
       const [was, now] = [model.flat(current), model.flat(switched)];
       const changed = allKeys.filter((key) => key !== "lineLayout" && !same(was[key], now[key]));
       if (changed.length > 0) fail(INV.actions, `${name}: switching to the ${layout} layout also changes ${changed.map((key) => `${key} from ${json(was[key])} to ${json(now[key])}`).join("; ")}`);
+    }
+    // ...and a first-line order rearranged by hand keeps what was moved: here the piece the layout draws last, put first.
+    const rearranged = model.fromCurrent();
+    const native = catalog.segmentOrder[model.expanded(rearranged) ? "expanded" : "compact"];
+    const byNative = [...rearranged.segments].sort((a, b) => native.indexOf(a) - native.indexOf(b));
+    if (byNative.length > 1 && act(ctx, `moving piece ${byNative.at(-1)} before ${byNative[0]}`, () => model.moveSegment(rearranged, byNative.at(-1), byNative[0]))) {
+      for (const [layout] of catalog.globals.find((option) => option.key === "lineLayout")?.choices ?? []) {
+        const switched = structuredClone(rearranged);
+        if (act(ctx, `switching to the ${layout} layout`, () => model.setOption(switched, "lineLayout", layout))) checkRelayout(ctx, rearranged, switched, `switching a rearranged first line to the ${layout} layout`);
+      }
     }
   }
 
