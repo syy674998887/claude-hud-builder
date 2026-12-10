@@ -521,7 +521,7 @@ async function verify(session, label, snap) {
   session.seen = snap.errorCount;
   check(inv, snap.errors.length === 0, () => `${where}: the page reported errors in window.__errors: ${J(snap.errors)}`);
   const uncaught = (await session.page.errors?.()) ?? [];
-  check(inv, uncaught.length <= session.seenUncaught, () => `${where}: the browser reported uncaught errors or dialogs: ${J(uncaught.slice(session.seenUncaught))}`);
+  check(inv, uncaught.length <= session.seenUncaught, () => `${where}: the browser reported uncaught errors, dialogs or network requests: ${J(uncaught.slice(session.seenUncaught))}`);
   session.seenUncaught = uncaught.length;
   // Chrome logs failed loads and other trouble as errors; a page that loads nothing should cause none. The one
   // exception is a favicon request, which some Chrome versions make for any page.

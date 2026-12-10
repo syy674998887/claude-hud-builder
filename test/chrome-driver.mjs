@@ -2,7 +2,8 @@
 //   openPage(url, { width, height, timezone, locale }) → { evaluate, reload, errors, log, screenshot, close }
 // CHROME_PATH picks the binary (empty counts as unset); otherwise the usual macOS install, then google-chrome,
 // google-chrome-stable, chromium or chromium-browser on PATH. Each page gets its own Chrome and a throwaway profile.
-// The protocol calls are the ones the old browser test made on the owner's machine; keep them that way.
+// The protocol calls are the ones the old browser test made on the owner's machine, and Network.enable, which only
+// reports the page's own requests; keep them that way.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -151,8 +152,8 @@ async function attach(chrome, url, { width, height, timezone, locale }) {
   let closed = false;
   const pending = new Map();
   const waiters = [];
-  // Exceptions the page did not catch, and dialogs, are page errors. The log keeps whatever else Chrome
-  // reported as an error, for the messages.
+  // Exceptions the page did not catch, dialogs, and requests that leave the page's own file are page errors.
+  // The log keeps whatever else Chrome reported as an error, for the messages.
   const pageErrors = [];
   const browserLog = [];
   socket.addEventListener("message", (event) => {
@@ -166,6 +167,10 @@ async function attach(chrome, url, { width, height, timezone, locale }) {
     }
     if (message.method === "Runtime.exceptionThrown") pageErrors.push(message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text);
     if (message.method === "Log.entryAdded" && message.params.entry.level === "error") browserLog.push(`${message.params.entry.text}${message.params.entry.url ? ` (${message.params.entry.url.slice(0, 200)})` : ""}`);
+    // The page and its modules are one file, so anything else it fetches, opens or sends would reach a server.
+    const reached = message.method === "Network.requestWillBeSent" ? message.params.request.url
+      : ["Network.webSocketCreated", "Network.webTransportCreated"].includes(message.method) ? message.params.url : null;
+    if (typeof reached === "string" && !/^(file|data|blob|about):/i.test(reached)) pageErrors.push(`the page made a network request to ${reached.slice(0, 200)}`);
     // A dialog would block the page until someone answers it, so it is dismissed and counted as an error.
     if (message.method === "Page.javascriptDialogOpening") {
       pageErrors.push(`the page opened a ${message.params.type} dialog: ${message.params.message}`);
@@ -231,6 +236,7 @@ async function attach(chrome, url, { width, height, timezone, locale }) {
   await page("Page.enable");
   await page("Runtime.enable");
   await page("Log.enable");
+  await page("Network.enable");
   await page("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
   // TZ and --lang reach Chrome differently per platform (macOS takes its locale from the system), so the
   // page's time zone and locale are also set where every platform honours them.
@@ -262,7 +268,7 @@ async function attach(chrome, url, { width, height, timezone, locale }) {
       await page("Page.reload");
       await reloaded;
     },
-    /** Every exception the page did not catch, and every dialog it opened, so far. */
+    /** Every exception the page did not catch, every dialog it opened and every request beyond its own file, so far. */
     errors: async () => [...pageErrors],
     /** Everything else Chrome logged as an error so far. */
     log: async () => [...browserLog],
