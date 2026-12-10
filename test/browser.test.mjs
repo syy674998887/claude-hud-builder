@@ -916,7 +916,7 @@ async function copyAndCheck(session, label, baseRaw, invariant = INV.export) {
   const header = lines[0] ?? "";
   check(invariant, header.trim() !== "" && !/^[\w.@-]+=/.test(header), () => `${where}: the copied text does not start with a header line: ${J(header)}`);
   const body = lines.slice(1);
-  check(invariant, body.length === snap.diff.length, () => `${where}: the copied text has ${body.length} setting lines for ${snap.diff.length} changes: ${clip(J(lines), 1500)}`);
+  check(invariant, body.length === snap.diff.length, () => `${where}: the copied text has ${body.length} setting lines for ${snap.diff.length} changes (changes not copied: ${J(snap.diff.map(([key]) => key).filter((key) => !body.some((line) => line.startsWith(`${key}=`))))}): ${clip(J(lines), 1500)}`);
   const seenKeys = new Set();
   for (const line of body) {
     const match = /^([^=\s]+)=(.*)$/.exec(line);
