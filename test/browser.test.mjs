@@ -143,7 +143,11 @@ async function finish() {
     console.log(`FAIL ${invariant}: ${failed.length} failure${failed.length === 1 ? "" : "s"} of ${Math.max(count, failed.length)} checks`);
     if (process.env.GITHUB_ACTIONS) {
       const more = failed.length > 1 ? ` (and ${failed.length - 1} more failures of this invariant in the log)` : "";
-      console.log(`::error title=${escapeProperty(`browser test: ${invariant}`)}::${escapeData(clip(failed[0], 900) + more)}`);
+      // scripts/checks.mjs passes on only a line of at most 1500 characters after the "::", and escaping can
+      // triple a character; the cut never splits an escape.
+      let data = escapeData(clip(failed[0], 900) + more);
+      if (data.length > 1500) data = `${data.slice(0, 1499).replace(/%[0-9A-F]?$/, "")}…`;
+      console.log(`::error title=${escapeProperty(`browser test: ${invariant}`)}::${data}`);
     }
   }
   if (process.env.HUD_TEST_KEEP) console.log(`kept the built pages in ${work}`);
