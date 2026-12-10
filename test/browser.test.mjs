@@ -1010,7 +1010,22 @@ async function importChecks(session, fixtures, builtBase) {
   }
   session.inv = INV.import;
   // Text that is not a config changes nothing and says why.
-  for (const [label, text] of [["text that is not JSON", "{ \"lineLayout\": "], ["JSON that is not an object", "[1, 2, 3]"]]) {
+  // Besides text that is no config, config files claude-hud ignores as a whole (nested too deep, an unsafe key,
+  // too large), as its own loadConfigFiles says, which the page must refuse just the same.
+  let deep = {};
+  for (let level = 0; level < 9; level += 1) deep = { a: deep };
+  const ignoredByHud = (text) => {
+    const folder = fs.mkdtempSync(path.join(work, "ignored-"));
+    fs.writeFileSync(path.join(folder, "config.json"), text);
+    return session.node.config.loadConfigFiles({ config: path.join(folder, "config.json"), override: path.join(folder, "claude-hud.json") }).baseUnreadable !== null;
+  };
+  // The size case sits between the other two, which may be refused in the same words: each refusal has to show.
+  const ignored = [
+    ["a config nested deeper than claude-hud reads", JSON.stringify({ lineLayout: "compact", deep })],
+    ["a config larger than claude-hud reads", JSON.stringify({ lineLayout: "compact", padding: "x".repeat(70_000) })],
+    ["a config with a __proto__ key", "{\"lineLayout\": \"compact\", \"display\": {\"__proto__\": {\"showModel\": false}}}"]
+  ].filter(([, text]) => typeof session.node.config.loadConfigFiles === "function" && ignoredByHud(text));
+  for (const [label, text] of [["text that is not JSON", "{ \"lineLayout\": "], ["JSON that is not an object", "[1, 2, 3]"], ...ignored]) {
     const before = (await step(session, `before importing ${label}`)).snap;
     const { value, snap } = await importText(session, `import ${label}`, text);
     check(INV.import, value && value.after !== "" && value.after !== value.before, () => `${session.name}: importing ${label} showed nothing in #import-status (${J(value)})`);
