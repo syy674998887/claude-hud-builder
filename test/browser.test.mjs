@@ -993,8 +993,40 @@ async function importChecks(session, fixtures, builtBase) {
 
 async function reloadChecks(session) {
   let snap = (await step(session, "start from current before reloading", click("#start-current"))).snap;
+  // What a reload must bring back, each part set the way a user sets it: an option through its button, a block
+  // dragged to another row, a right alignment, a tag, the order of the first line, the view, and last a typed colour,
+  // which nothing else saves before the reload.
+  for (const candidate of session.catalog.tags.filter((entry) => snap.on.includes(entry.id))) {
+    const option = candidate.options.find((entry) => entry.type === "enum" && visible(entry, snap) && !entry.key.startsWith("@") && entry.choices.some(([choice]) => !same(choice, snap.values[entry.key])));
+    if (!option) continue;
+    const choice = option.choices.find(([value]) => !same(value, snap.values[option.key]))[0];
+    await step(session, `before reloading: select ${candidate.id}`, `bt.palette(${J(candidate.id)})[0].click();`);
+    snap = (await step(session, `before reloading: ${option.key} ← ${J(choice)}`, `bt.find("#detail-body", ${J(option.key)}, "button", ${J(J(choice))}).click();`)).snap;
+    break;
+  }
+  if (snap.expanded && snap.rows.length >= 2) {
+    const block = snap.rows.at(-1).at(-1);
+    const onto = snap.rows[0].at(-1);
+    snap = (await step(session, `before reloading: drag block ${block} onto the right half of ${onto}`, `bt.drag(bt.block(${J(block)}), bt.block(${J(onto)}), "after");`)).snap;
+    const pinned = await step(session, "before reloading: pin a block to the right", `const b = window.__builder;
+      const state = b.getState();
+      const rows = b.model.visibleRows(state);
+      const tag = b.catalog.tags.find((candidate) => b.model.isOn(state, candidate.id) && rows.some((row) => row.indexOf(b.model.place(state, candidate).block) > 0));
+      if (!tag) return null;
+      bt.palette(tag.id)[0].click();
+      const pin = bt.$('#detail-body [data-move-block="pin"]');
+      if (!pin) throw new Error("the detail panel of " + tag.id + " has no button to pin it to the right");
+      pin.click();
+      return b.model.place(b.getState(), tag).block;`);
+    snap = pinned.snap;
+    check(INV.reload, pinned.value === null || snap.state.rightAlign.includes(pinned.value), () => `${session.name}: pinning ${pinned.value} to the right left the right alignment at ${J(snap.state.rightAlign)}`);
+  }
   const tag = session.catalog.tags.find((candidate) => !snap.on.includes(candidate.id));
   if (tag) snap = (await step(session, `before reloading: add ${tag.id}`, `bt.palette(${J(tag.id)})[0].click();`)).snap;
+  if (snap.segments.length >= 2) {
+    const [first, last] = [snap.segments[0], snap.segments.at(-1)];
+    snap = (await step(session, `before reloading: drag piece ${last} onto the left half of ${first}`, `bt.drag(bt.piece(${J(last)}), bt.piece(${J(first)}), "before");`)).snap;
+  }
   const selected = snap.selected;
   // A scenario and a width that change what the preview shows, so that losing them would show.
   const scenario = SCENARIOS.find((entry) => entry.id !== snap.scenario && !sameLines(nodeRender(session, snap.raw, entry.id, snap.width), snap.lines)) ?? SCENARIOS.find((entry) => entry.id !== snap.scenario);
@@ -1006,6 +1038,11 @@ async function reloadChecks(session) {
   const theme = themes.find((candidate) => candidate !== snap.theme);
   if (theme !== undefined) snap = (await step(session, `before reloading: terminal theme ${theme}`, `bt.$$("[data-theme]").find((element) => element.dataset.theme === ${J(theme)}).click();`)).snap;
   snap = (await step(session, "before reloading: notes", `bt.set(bt.$("#notes"), "notes kept across a reload");`)).snap;
+  const role = session.catalog.colorRoles.find((entry) => snap.values[entry.key] !== "#3a7bd5");
+  if (role) {
+    snap = (await step(session, `before reloading: ${role.key} ← #3a7bd5`, `bt.set(bt.find("#whole-body", ${J(role.key)}, "color"), "#3a7bd5");`)).snap;
+    check(INV.reload, snap.values[role.key] === "#3a7bd5", () => `${session.name}: typing #3a7bd5 for ${role.key} left ${J(snap.values[role.key])}`);
+  }
   const before = snap;
 
   await reloadSession(session);
