@@ -629,7 +629,11 @@ document.addEventListener("input", (event) => {
   const kind = field.dataset?.kind;
   if (!key || !["number", "text", "list", "color", "char", "json"].includes(kind)) return;
   const read = fieldValue(field);
-  if (!read) return;
+  if (!read) {
+    // An emptied field holds no value, so a refusal of what it held before no longer applies.
+    showProblem(field, null);
+    return;
+  }
   if (read.problem) {
     showProblem(field, read.problem);
     return;
