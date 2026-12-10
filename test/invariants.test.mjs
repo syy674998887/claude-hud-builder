@@ -14,6 +14,7 @@ import { stripAnsi } from "../src/ansi.js";
 import { parseAccepts } from "../src/accepts.js";
 import { buildCatalog, schemaFrom } from "../src/catalog.js";
 import { createModel, getPath, setPath } from "../src/model.js";
+import { OVERLAY } from "../src/overlay.js";
 import { makeDemo, renderHud, SCENARIOS } from "../src/sim.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -241,28 +242,71 @@ function checkState(ctx, state, where, views) {
     return preview;
   });
   if (previews[0]) checkBoard(ctx, state, out.raw, previews[0], where, views[0]);
+  if (previews[0] && views.length === VIEWS.length) checkOffTags(ctx, state, out.flat, previews[0], where, views[0]);
+}
+
+/** A tag the page calls off draws nothing: taking it away leaves the drawing as it is. */
+function checkOffTags(ctx, state, flat, drawn, where, view) {
+  const { model } = ctx;
+  const firstLine = ctx.catalog.blocks.find((block) => block.firstLine)?.id;
+  const firstListed = state.rows.some((row) => row.includes(firstLine));
+  for (const tag of ctx.catalog.tags) {
+    if (model.isOn(state, tag.id)) continue;
+    // Known gap, not checked here: the plugin draws git's list of changed files on a line of its own after the
+    // rows, whether or not the first line is listed, while the page counts every first-line piece as off then.
+    if (model.expanded(state) && !firstListed && model.place(state, tag).segment !== undefined) continue;
+    const without = structuredClone(state);
+    if (!act(ctx, `removing tag ${tag.id}`, () => model.removeTag(without, tag.id))) continue;
+    const config = attempt(ctx.as(INV.throws), `${ctx.name}, ${where}: reading the config without tag ${tag.id}`, () => (same(model.flat(without), flat) ? null : model.raw(without)));
+    if (!config) continue;
+    const lines = attempt(ctx.as(INV.actions), `${ctx.name}, ${where}, ${view.name}: rendering the config without tag ${tag.id}`, () => draw(config, view));
+    if (lines && !same(lines, drawn)) fail(ctx.as(INV.actions), `${ctx.name}, ${where}, ${view.name}: the page says tag ${tag.id} is off, but taking it away changes what is drawn: ${firstDifference(drawn, lines)}`);
+  }
 }
 
 /**
  * The board as the page shows it (its rows, pins and first-line order), written out in full, has to draw what
- * the config the page hands over draws, which may keep the saved lists instead. Only the multi-line layout
+ * the config the page hands over draws, which may keep the saved lists instead. So does the board with the
+ * elements and pieces the page keeps out of sight (nothing on there) left in. Only the multi-line layout
  * reads all of them, and only there is every first-line piece moved by its name.
  */
 function checkBoard(ctx, state, raw, drawn, where, view) {
-  if (!ctx.model.expanded(state)) return;
-  // The plugin needs some element listed; for a board that lists none the page names one that draws nothing.
-  const listed = state.rows.flat();
-  const board = {
-    elementOrder: listed.length > 0 ? listed : getPath(raw, "elementOrder"),
-    "display.mergeGroups": state.rows.filter((row) => row.length > 1),
-    "display.rightAlign": state.rightAlign,
-    projectLineOrder: state.segments
-  };
-  const spelled = structuredClone(raw);
-  for (const [key, value] of Object.entries(board)) if (ctx.catalog.boardKeys.includes(key)) setPath(spelled, key, structuredClone(value));
-  const shown = attempt(ctx.as(INV.actions), `${ctx.name}, ${where}, ${view.name}: rendering the board written out`, () => draw(spelled, view));
-  if (shown && !same(shown, drawn)) {
-    fail(ctx.as(INV.actions), `${ctx.name}, ${where}, ${view.name}: the board shows ${json(board)}, the config draws something else: ${firstDifference(shown, drawn)}`);
+  const { model, catalog } = ctx;
+  if (!model.expanded(state)) return;
+  const shownRows = model.visibleRows(state);
+  const boards = [
+    ["the board with what it keeps out of sight", state.rows, state.rightAlign, state.segments],
+    ["the board", shownRows, state.rightAlign.filter((id) => shownRows.flat().includes(id)), model.activeSegments(state)]
+  ];
+  let previous;
+  for (const [label, rows, pins, segments] of boards) {
+    // The plugin needs some element listed; for a board that lists none the page names one that draws nothing.
+    const listed = rows.flat();
+    const board = {
+      elementOrder: listed.length > 0 ? listed : getPath(raw, "elementOrder"),
+      "display.mergeGroups": rows.filter((row) => row.length > 1),
+      "display.rightAlign": pins,
+      projectLineOrder: segments
+    };
+    if (same(board, previous)) continue;
+    previous = board;
+    const spelled = structuredClone(raw);
+    for (const [key, value] of Object.entries(board)) if (catalog.boardKeys.includes(key)) setPath(spelled, key, structuredClone(value));
+    const shown = attempt(ctx.as(INV.actions), `${ctx.name}, ${where}, ${view.name}: rendering ${label} written out`, () => draw(spelled, view));
+    if (shown && !same(shown, drawn)) {
+      fail(ctx.as(INV.actions), `${ctx.name}, ${where}, ${view.name}: ${label} shows ${json(board)}, the config draws something else: ${firstDifference(shown, drawn)}`);
+    }
+  }
+  // What the board shows has a tag on there; a tag that is not in an element of its own lives on the first line.
+  const firstLine = catalog.blocks.find((block) => block.firstLine)?.id;
+  const spots = catalog.tags.filter((tag) => model.isOn(state, tag.id)).map((tag) => model.place(state, tag));
+  const hosts = new Set(spots.map((spot) => spot.block ?? firstLine));
+  const pieces = new Set(spots.map((spot) => spot.segment));
+  for (const id of [...shownRows.flat(), ...model.tail(state)]) {
+    if (!hosts.has(id)) fail(ctx.as(INV.actions), `${ctx.name}, ${where}: the board shows the element ${id}, but no tag is on there`);
+  }
+  for (const id of model.activeSegments(state)) {
+    if (!pieces.has(id)) fail(ctx.as(INV.actions), `${ctx.name}, ${where}: the first line shows the piece ${id}, but no tag is on there`);
   }
 }
 
@@ -292,8 +336,98 @@ function checkAdopted(ctx, state, where) {
     if (listed.some((id) => !blockIds.includes(id)) || new Set(listed).size !== listed.length) problems.push(`its rows are ${json(state.rows)}`);
     if (!same([...(state.segments ?? [])].sort(), [...segmentIds].sort())) problems.push(`its first-line order is ${json(state.segments)}`);
     if ((state.rightAlign ?? []).some((id) => !blockIds.includes(id))) problems.push(`its right alignment is ${json(state.rightAlign)}`);
+    for (const option of ctx.catalog.tags.flatMap((tag) => tag.options).filter((entry) => entry.key.startsWith("@"))) {
+      const value = state[option.key.slice(1)];
+      if (!option.choices.some(([choice]) => same(choice, value))) problems.push(`its ${option.key} is ${json(value)}`);
+    }
   }
   for (const problem of problems) fail(ctx.as(INV.actions), `${ctx.name}, ${where}: after adopt ${problem}`);
+}
+
+/**
+ * Elements the page takes off the board after any change: those whose tag lives there only some of the time
+ * while it sits elsewhere or is off. A state started from the config can still list them.
+ */
+function dropped(ctx, state) {
+  const active = ctx.model.activeBlocks(state);
+  return (id) => ctx.catalog.tags.some((tag) => tag.block === id && tag.blockWhen) && !active.has(id);
+}
+
+/**
+ * Where moving an element leaves it: next to its anchor in that row, in a row of its own just above or below
+ * the anchor's row, in a row of its own at the end (also when the anchor is not on the board), or off the
+ * board, with every other row as it was. Beyond the elements it drops (see dropped), the page puts an
+ * element back while an "@" choice has its tag there, and keeps the first element on a board that would
+ * otherwise be empty.
+ */
+function checkMove(ctx, before, state, blockId, target, where) {
+  const { model, catalog } = ctx;
+  if (!catalog.blocks.some((block) => block.id === blockId)) return;
+  const anchor = target.before ?? target.after ?? target.rowBefore ?? target.rowAfter;
+  const problem = (detail) => fail(ctx.as(INV.actions), `${ctx.name}, ${where}: moving ${blockId} to ${json(target)} ${detail}; the rows went from ${json(before.rows)} to ${json(state.rows)}`);
+  if (anchor === blockId) {
+    if (!same(state, before)) problem("changes the state although the element is its own anchor");
+    return;
+  }
+  const { rows } = state;
+  const gone = dropped(ctx, state);
+  const kept = catalog.blocks.find((block) => block.firstLine)?.id ?? catalog.blocks[0]?.id;
+  const others = (list) => list.map((row) => row.filter((id) => id !== blockId && !gone(id))).filter((row) => row.length > 0);
+  if (!same(others(rows), others(before.rows)) && !(others(before.rows).length === 0 && same(rows, [[kept]]))) problem("changes other rows");
+  const at = rows.findIndex((row) => row.includes(blockId));
+  if (target.tail) {
+    const back = catalog.tags.some((tag) => tag.block === blockId && tag.blockWhen?.key.startsWith("@") && model.place(state, tag, "expanded").block === blockId && model.isOn(state, tag.id));
+    if (at >= 0 && !back && !(blockId === kept && same(rows, [[kept]]))) problem("leaves it on the board");
+    return;
+  }
+  if (at < 0) {
+    if (!gone(blockId)) problem("takes it off the board");
+    return;
+  }
+  const row = rows[at];
+  if (target.end || !before.rows.some((members) => members.includes(anchor))) {
+    if (!same(row, [blockId]) || at !== rows.length - 1) problem("does not put it in a row of its own at the end");
+  } else if (gone(anchor)) {
+    // The anchor itself left the board; the element took its place.
+  } else if (target.rowBefore !== undefined || target.rowAfter !== undefined) {
+    const next = rows[target.rowBefore !== undefined ? at + 1 : at - 1];
+    if (row.length !== 1 || !next?.includes(anchor)) problem(`does not put it in a row of its own ${target.rowBefore !== undefined ? "above" : "below"} the row of ${anchor}`);
+  } else if (!row.includes(anchor) || row[row.indexOf(anchor) + (target.after !== undefined ? 1 : -1)] !== blockId) {
+    problem(`does not put it right ${target.after !== undefined ? "after" : "before"} ${anchor} in that row`);
+  }
+}
+
+/** A pin comes off when it was on; otherwise it goes on in a merged row and replaces any other pin in that row. Rows and other rows' pins stay. */
+function checkPin(ctx, before, state, blockId, where) {
+  if (!ctx.catalog.blocks.some((block) => block.id === blockId)) return;
+  const problem = (detail) => fail(ctx.as(INV.actions), `${ctx.name}, ${where}: pinning ${blockId} ${detail}; the pins went from ${json(before.rightAlign)} to ${json(state.rightAlign)} in rows ${json(state.rows)}`);
+  const gone = dropped(ctx, state);
+  const strip = (list) => list.map((row) => row.filter((id) => !gone(id))).filter((row) => row.length > 0);
+  if (!same(strip(state.rows), strip(before.rows))) problem("changes the rows");
+  const row = state.rows.find((members) => members.includes(blockId)) ?? [];
+  const was = before.rightAlign.includes(blockId);
+  const now = state.rightAlign.includes(blockId);
+  if (was && now) problem("leaves the pin on");
+  if (!was && now !== row.length > 1) problem(now ? "pins it outside a merged row" : "does not pin it in its merged row");
+  if (now && row.some((id) => id !== blockId && state.rightAlign.includes(id))) problem("leaves another pin in its row");
+  // Only pins in merged rows count; the rest go after any change.
+  const merged = new Set(state.rows.filter((members) => members.length > 1).flat());
+  const elsewhere = (list) => list.filter((id) => merged.has(id) && !row.includes(id));
+  if (!same(elsewhere(state.rightAlign), elsewhere(before.rightAlign))) problem("changes pins in other rows");
+}
+
+/** A moved first-line piece sits right before the piece it was dropped on, or last; the others keep their order. */
+function checkPiece(ctx, before, state, segmentId, beforeId, where) {
+  const problem = (detail) => fail(ctx.as(INV.actions), `${ctx.name}, ${where}: moving piece ${segmentId} before ${beforeId} ${detail}: ${json(before.segments)} became ${json(state.segments)}`);
+  if (segmentId === beforeId || !before.segments.includes(segmentId)) {
+    if (!same(state.segments, before.segments)) problem("changes the order");
+    return;
+  }
+  const rest = (list) => list.filter((id) => id !== segmentId);
+  if (state.segments.length !== before.segments.length || !same(rest(state.segments), rest(before.segments))) problem("changes the other pieces");
+  else if (beforeId !== null && before.segments.includes(beforeId) ? state.segments[state.segments.indexOf(beforeId) - 1] !== segmentId : state.segments.at(-1) !== segmentId) {
+    problem(beforeId !== null && before.segments.includes(beforeId) ? `does not put it right before ${beforeId}` : "does not put it last");
+  }
 }
 
 // ---------- the sweeps ----------
@@ -316,7 +450,14 @@ function sweepTags(ctx, start, label) {
     }
     for (const { key: optionKey, values } of options.filter((entry) => entry.tag === tag.id)) {
       for (const value of values) {
+        // A tag that is on and that this option puts into its element stays on there.
+        const movers = model.expanded(state) ? ctx.catalog.tags.filter((other) => other.blockWhen?.key === optionKey && model.isOn(state, other.id)) : [];
         act(ctx, `setting ${optionKey}=${json(value)}`, () => model.setOption(state, optionKey, value));
+        for (const other of movers) {
+          if (model.expanded(state) && model.place(state, other).block !== undefined && !model.isOn(state, other.id)) {
+            fail(ctx.as(INV.actions), `${ctx.name}, ${label}: setting ${optionKey}=${json(value)} puts tag ${other.id} into its element but switches it off`);
+          }
+        }
         check(`${tag.id}: ${optionKey}=${json(value)}`);
       }
     }
@@ -348,22 +489,33 @@ function sweepMoves(ctx) {
   const layouts = ctx.catalog.globals.find((option) => option.key === "lineLayout")?.choices?.map(([value]) => value) ?? [];
   for (const layout of layouts.length > 0 ? layouts : [undefined]) {
     if (layout !== undefined) act(ctx, `switching to the ${layout} layout`, () => model.setOption(state, "lineLayout", layout));
+    const pinTwice = (blockId) => {
+      for (let twice = 0; twice < 2; twice += 1) {
+        const was = structuredClone(state);
+        act(ctx, `pinning ${blockId}`, () => model.toggleRightAlign(state, blockId));
+        checkPin(ctx, was, state, blockId, `moves, ${layout ?? ""}`);
+        check(`${layout ?? ""} pin ${blockId}`);
+      }
+    };
     for (const blockId of blockIds) {
       const anchors = model.visibleRows(state).flat().filter((id) => id !== blockId);
       const picks = [anchors[0], anchors[Math.floor(anchors.length / 2)], anchors.at(-1)].filter((id) => id !== undefined);
       const targets = [...picks.flatMap((anchor) => [{ before: anchor }, { after: anchor }, { rowBefore: anchor }, { rowAfter: anchor }]), { end: true }, { tail: true }];
       for (const target of targets) {
+        const was = structuredClone(state);
         act(ctx, `moving ${blockId} to ${json(target)}`, () => model.moveBlock(state, blockId, target));
+        checkMove(ctx, was, state, blockId, target, `moves, ${layout ?? ""}`);
         check(`${layout ?? ""} ${blockId} to ${json(target)}`);
+        // Pins only hold in a merged row, which joining another element's row makes.
+        if (target.after !== undefined && target.after === picks[0]) pinTwice(blockId);
       }
-      for (let twice = 0; twice < 2; twice += 1) {
-        act(ctx, `pinning ${blockId}`, () => model.toggleRightAlign(state, blockId));
-        check(`${layout ?? ""} pin ${blockId}`);
-      }
+      pinTwice(blockId);
     }
     for (const segmentId of state.segments) {
       for (const before of [...state.segments, null]) {
+        const was = structuredClone(state);
         act(ctx, `moving piece ${segmentId} before ${before}`, () => model.moveSegment(state, segmentId, before));
+        checkPiece(ctx, was, state, segmentId, before, `moves, ${layout ?? ""}`);
         check(`${layout ?? ""} piece ${segmentId} before ${before}`);
       }
     }
@@ -416,14 +568,17 @@ function walk(ctx, random, steps) {
   for (let step = 0; step < steps; step += 1) {
     const roll = random();
     let label;
-    if (roll < 0.18) {
+    if (roll < 0.28) {
       const id = pick(tagIds);
-      label = `add ${id}`;
-      act(ctx, label, () => model.addTag(state, id));
-    } else if (roll < 0.28) {
-      const id = pick(tagIds);
-      label = `remove ${id}`;
-      act(ctx, label, () => model.removeTag(state, id));
+      const adding = roll < 0.18;
+      label = `${adding ? "add" : "remove"} ${id}`;
+      // As in sweepTags: the single-line layout draws an element that has no switch either always or never.
+      const tag = ctx.catalog.tags.find((entry) => entry.id === id);
+      const fixedInCompact = tag.flag === undefined && tag.textKey === undefined && !model.expanded(state);
+      if (act(ctx, label, () => (adding ? model.addTag(state, id) : model.removeTag(state, id)))) {
+        const expected = adding ? !fixedInCompact || tag.compactAlways === true : fixedInCompact && tag.compactAlways === true;
+        if (model.isOn(state, id) !== expected) fail(ctx.as(INV.actions), `${ctx.name}, walk step ${step}: after ${adding ? "adding" : "removing"} tag ${id} the page says it is ${expected ? "off" : "on"}`);
+      }
     } else if (roll < 0.52) {
       const entry = pick(options);
       if (entry.values.length === 0) continue;
@@ -435,16 +590,19 @@ function walk(ctx, random, steps) {
       const anchor = pick(blockIds);
       const target = pick([{ before: anchor }, { after: anchor }, { rowBefore: anchor }, { rowAfter: anchor }, { end: true }, { tail: true }]);
       label = `move ${id} to ${json(target)}`;
-      act(ctx, label, () => model.moveBlock(state, id, target));
+      const was = structuredClone(state);
+      if (act(ctx, label, () => model.moveBlock(state, id, target))) checkMove(ctx, was, state, id, target, `walk step ${step}`);
     } else if (roll < 0.74) {
       const id = pick(segmentIds);
       const before = pick([...segmentIds, null]);
       label = `move piece ${id} before ${before}`;
-      act(ctx, label, () => model.moveSegment(state, id, before));
+      const was = structuredClone(state);
+      if (act(ctx, label, () => model.moveSegment(state, id, before))) checkPiece(ctx, was, state, id, before, `walk step ${step}`);
     } else if (roll < 0.8) {
       const id = pick(blockIds);
       label = `pin ${id}`;
-      act(ctx, label, () => model.toggleRightAlign(state, id));
+      const was = structuredClone(state);
+      if (act(ctx, label, () => model.toggleRightAlign(state, id))) checkPin(ctx, was, state, id, `walk step ${step}`);
     } else if (roll < 0.88) {
       // A reload: the page saves the state as JSON and adopts it again.
       label = "reload";
@@ -552,6 +710,14 @@ for (const [index, ctx] of contexts.entries()) {
       if (preview && direct && !same(preview, direct)) fail(INV.current, `${name}, ${view.name}: the page draws something else than the config itself: ${firstDifference(preview, direct)}`);
     }
     checkState(ctx, current, "start from current", VIEWS);
+    // Switching the layout of the HUD as it is changes the layout and nothing else.
+    for (const [layout] of catalog.globals.find((option) => option.key === "lineLayout")?.choices ?? []) {
+      const switched = model.fromCurrent();
+      if (!act(ctx, `switching to the ${layout} layout`, () => model.setOption(switched, "lineLayout", layout))) continue;
+      const [was, now] = [model.flat(current), model.flat(switched)];
+      const changed = allKeys.filter((key) => key !== "lineLayout" && !same(was[key], now[key]));
+      if (changed.length > 0) fail(INV.actions, `${name}: switching to the ${layout} layout also changes ${changed.map((key) => `${key} from ${json(was[key])} to ${json(now[key])}`).join("; ")}`);
+    }
   }
 
   // ---------- 3. start empty ----------
@@ -641,6 +807,7 @@ function doctor(schema, catalog) {
   add("display.zzFooMode", "a", '"a" | "b" | "c"');
   add("display.zzFooCount", 3, "a whole number, 0 or more");
   add("display.zzFooRatio", 0.5, "a number from 0 to 1");
+  add("display.zzFooSize", 4, "a positive whole number");
   add("display.zzFooThing", { anything: true }, "a shape nobody describes");
   add("display.zzFooBool", true, "true | false");
   // Words that start the way a list of values does but are none.
@@ -670,7 +837,7 @@ function doctoredCheck(schema, plan) {
       });
     } else if (spec.type === "order") valid = names(value, spec.names, key === "elementOrder");
     else if (spec.type === "enum") valid = spec.values.some((choice) => same(choice, value));
-    else if (spec.type === "number") valid = typeof value === "number" && Number.isFinite(value) && (!spec.integer || Number.isInteger(value)) && value >= spec.min && (spec.max === undefined || value <= spec.max);
+    else if (spec.type === "number") valid = typeof value === "number" && Number.isFinite(value) && (!spec.integer || Number.isInteger(value)) && (spec.exclusiveMin ? value > spec.min : value >= spec.min) && (spec.max === undefined || value <= spec.max);
     else valid = false; // what nobody can describe is never valid, as in the plugin
     return valid ? null : `${key} must be ${entry.accepts}`;
   };
@@ -694,6 +861,20 @@ function synthetic() {
     checkCatalogData(INV.synthetic, "keys named like object members", oddCatalog, odd);
     for (const problem of coverageProblems(oddCatalog, odd)) fail(INV.synthetic, `keys named like object members: ${problem}`);
   }
+  // An overlay that gives a key to two places still leaves every key one owner, and the drift notes say so.
+  const crossed = structuredClone(OVERLAY);
+  const giver = crossed.tags.find((tag) => tag.flag && tag.options?.some((key) => !key.startsWith("@")));
+  const taker = crossed.tags.find((tag) => tag !== giver && Array.isArray(tag.options));
+  if (giver && taker) {
+    const twice = [giver.options.find((key) => !key.startsWith("@")), giver.flag];
+    taker.options.push(...twice);
+    crossed.globals = [...(crossed.globals ?? []), twice[0]];
+    const crossedCatalog = attempt(INV.synthetic, "building the catalog from an overlay that gives keys twice", () => buildCatalog(schema, crossed));
+    if (crossedCatalog) {
+      for (const problem of coverageProblems(crossedCatalog, schema)) fail(INV.synthetic, `an overlay that gives keys twice: ${problem}`);
+      for (const key of twice) if (!crossedCatalog.notes.some((note) => note.kind === "stale-overlay" && note.detail.includes(key))) fail(INV.synthetic, `an overlay that gives ${key} twice: the drift notes do not say so`);
+    }
+  }
   const noted = (kind, match) => fake.notes.some((note) => note.kind === kind && match(note));
   const mentions = (text) => (note) => note.id === text || note.key === text || note.detail.includes(text);
   console.log(`synthetic plugin: added element ${plan.addedBlock}, piece ${plan.addedSegment} and ${Object.keys(plan.added).length} keys; took away ${[...plan.removedKeys, plan.block, plan.segment].filter(Boolean).join(", ")}${plan.value ? ` and the value ${json(plan.value.value)} of ${plan.value.key}` : ""}`);
@@ -707,7 +888,7 @@ function synthetic() {
   expect(gadget?.auto && gadget.flag === "display.showZzGadget", `the new first-line piece ${plan.addedSegment} has no auto tag switched by display.showZzGadget (got ${json(gadget)})`);
   expect(fake.groups.some((group) => group.id === "unsorted"), "the 未归类 group is missing although there are auto tags");
   expect(noted("auto-tag", mentions(plan.addedBlock)) && noted("unknown-segment", mentions(plan.addedSegment)), "the new element and piece are not in the drift notes");
-  const types = { "display.zzFooMode": "enum", "display.zzFooCount": "number", "display.zzFooRatio": "number", "display.zzFooThing": "json", "display.zzFooBool": "enum", "display.zzFooTime": "json" };
+  const types = { "display.zzFooMode": "enum", "display.zzFooCount": "number", "display.zzFooRatio": "number", "display.zzFooSize": "number", "display.zzFooThing": "json", "display.zzFooBool": "enum", "display.zzFooTime": "json" };
   for (const [key, type] of Object.entries(types)) {
     const option = fake.unsorted.find((entry) => entry.key === key);
     expect(option?.type === type, `${key} should be listed under 未归类 with a ${type} control (got ${json(option)})`);
