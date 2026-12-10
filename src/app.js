@@ -24,6 +24,9 @@ const STORE = "claude-hud-builder-v1";
 // A config.json the visitor pasted. It stays in this browser.
 const PASTED = "claude-hud-builder-config";
 const PASTE_LIMIT = 64 * 1024; // claude-hud itself ignores a bigger config.json
+// It also ignores one that nests deeper than this or uses one of these keys anywhere (readConfigFile in its config.ts).
+const PASTE_DEPTH = 8;
+const UNSAFE_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 // The element that draws the first line, which the board shows as a row of movable pieces.
 const FIRST_LINE = catalog.blocks.find((block) => block.firstLine)?.id;
 // Elements that print on their own last lines until they are given a place in a row.
@@ -40,6 +43,9 @@ const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+const safeShape = (value, depth = 0) => depth <= PASTE_DEPTH && (Array.isArray(value)
+  ? value.every((item) => safeShape(item, depth + 1))
+  : !isObject(value) || Object.entries(value).every(([key, child]) => !UNSAFE_KEYS.has(key) && safeShape(child, depth + 1)));
 const isHex = (value) => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
 const titleOf = (list, id) => list.find((entry) => entry.id === id)?.title ?? id;
 const blockTitle = (id) => titleOf(catalog.blocks, id);
@@ -359,7 +365,7 @@ function exportText() {
 function readPasted() {
   try {
     const saved = JSON.parse(localStorage.getItem(PASTED) || "null");
-    return isObject(saved) ? saved : null;
+    return isObject(saved) && safeShape(saved) ? saved : null;
   } catch {
     return null;
   }
@@ -390,6 +396,7 @@ function importConfig(text) {
     return refuse("这不是有效的 JSON。", [error.message]);
   }
   if (!isObject(raw)) return refuse("要贴的是整个 config.json，也就是一个用 { } 包起来的 JSON 对象。");
+  if (!safeShape(raw)) return refuse("里面嵌套超过 8 层，或者用了 __proto__、prototype、constructor 这样的键名，claude-hud 会整份忽略这样的 config.json。");
   const previous = pasted;
   pasted = raw;
   try {
