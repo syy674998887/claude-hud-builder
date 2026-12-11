@@ -1,0 +1,516 @@
+# Layer 3: when the daily update finds a hard failure or drift, let Claude try a fix with a fixed prompt and
+# restricted tools, and offer the result as a pull request. It never publishes the site and never merges.
+#
+# The split into jobs is the security design. On a hosted runner any step can read the memory of the process
+# that holds the job's secrets, so code from upstream or from the patch never runs in a plain step of a job that
+# holds a secret or a write token:
+#   context  no secrets, read-only token  runs upstream code and the checks, to record what is wrong
+#   agent    holds the model credential   runs Claude; Claude's shell commands run in Claude Code's sandbox (no
+#                                         network, no other processes, writes only to the working tree but .git
+#                                         and to a temp folder);
+#                                         the steps after it only run scripts copied aside before Claude started,
+#                                         and git only on a copy of .git made before Claude started
+#   verify   no secrets, read-only token  checks the patch's paths, applies it, runs npm test and the build
+#   propose  write token, no secrets      checks the patch again, commits it and opens the pull request; runs
+#                                         no code from the patch or from upstream
+# Outputs and artifacts of jobs that ran upstream or patched code are treated as data, never as a verdict that
+# unlocks anything: the patch is path-checked again before it is committed, and a person merges it.
+#
+# A pull request opened with the workflow's own token does not start other workflows, so ci.yml does not run on
+# the repair pull request by itself (approve the run on the pull request page, or close and reopen it). That is
+# why verify runs the full tests here.
+name: Repair
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Upstream claude-hud commit to repair against
+        type: string
+        required: true
+      reason:
+        description: hard or drift
+        type: string
+        required: true
+    secrets:
+      ANTHROPIC_API_KEY:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: false
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "上游 claude-hud 的标签、分支或提交（留空 = 最新发布）"
+        type: string
+        default: ""
+      reason:
+        description: "修复什么：hard = 硬性检查没通过，drift = 偏差"
+        type: choice
+        options: [hard, drift]
+        default: hard
+
+permissions: {}
+
+concurrency:
+  group: claude-hud-builder-repair
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  context:
+    name: Record what is wrong
+    # A repair always starts from the default branch; a pull request from another branch would carry its commits.
+    if: github.event_name == 'schedule' || github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.upstream.outputs.commit }}
+      version: ${{ steps.upstream.outputs.version }}
+      date: ${{ steps.upstream.outputs.date }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Fetch claude-hud
+        id: upstream
+        env:
+          UPSTREAM_REF: ${{ inputs.ref }}
+        run: node scripts/upstream.mjs --dest "$RUNNER_TEMP/claude-hud" --ref="$UPSTREAM_REF"
+
+      - name: Run the checks
+        id: checks
+        env:
+          UPSTREAM_COMMIT: ${{ steps.upstream.outputs.commit }}
+          UPSTREAM_VERSION: ${{ steps.upstream.outputs.version }}
+          UPSTREAM_DATE: ${{ steps.upstream.outputs.date }}
+        run: >-
+          node scripts/checks.mjs --plugin "$RUNNER_TEMP/claude-hud" --report "$RUNNER_TEMP/context"
+          --commit "$UPSTREAM_COMMIT" --version "$UPSTREAM_VERSION" --date "$UPSTREAM_DATE"
+          invariants browser drift build
+
+      - name: Upload what the checks found
+        if: always() && steps.checks.outcome != 'skipped'
+        uses: actions/upload-artifact@v7
+        with:
+          name: repair-context
+          path: ${{ runner.temp }}/context/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  agent:
+    name: Let Claude propose a fix
+    needs: context
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      state: ${{ steps.state.outputs.state }}
+      base: ${{ steps.prepare.outputs.base }}
+      commit: ${{ steps.prepare.outputs.commit }}
+      version: ${{ steps.prepare.outputs.version }}
+      date: ${{ steps.prepare.outputs.date }}
+      sha256: ${{ steps.collect.outputs.sha256 }}
+    steps:
+      - name: Check for a model credential
+        id: credential
+        env:
+          HAS_API_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+          HAS_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+        run: |
+          if [[ "$HAS_API_KEY" == true || "$HAS_OAUTH_TOKEN" == true ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::没有设置 ANTHROPIC_API_KEY 或 CLAUDE_CODE_OAUTH_TOKEN，跳过自动修复（见 README 第一次设置的第 ③ 步）。"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out
+        if: steps.credential.outputs.ready == 'true'
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      # Claude's commands can write anywhere in the working tree, including .git. Everything that runs after Claude
+      # therefore runs from copies made now, outside the working tree, and owned by root.
+      - name: Set aside the scripts and repository data used after Claude
+        id: prepare
+        if: steps.credential.outputs.ready == 'true'
+        env:
+          COMMIT: ${{ needs.context.outputs.commit }}
+          VERSION: ${{ needs.context.outputs.version }}
+          DATE: ${{ needs.context.outputs.date }}
+          REASON: ${{ inputs.reason }}
+        run: |
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::上游提交号不对：没法开始修复。"; exit 1; }
+          [[ "$REASON" == hard || "$REASON" == drift ]] || { echo "::error::修复原因只能是 hard 或 drift。"; exit 1; }
+          [[ "$VERSION" =~ ^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$ ]] || VERSION=""
+          [[ "$DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.+Z-]{8,30}$ ]] || DATE=""
+          mkdir "$RUNNER_TEMP/trusted"
+          cp scripts/collect-patch.mjs scripts/check-patch.mjs scripts/lib.mjs "$RUNNER_TEMP/trusted/"
+          sudo chown -R root:root "$RUNNER_TEMP/trusted"
+          sudo chmod -R go-w,u-w "$RUNNER_TEMP/trusted"
+          cp -a .git "$RUNNER_TEMP/base.git"
+          {
+            echo "base=$(git rev-parse HEAD)"
+            echo "commit=$COMMIT"
+            echo "version=$VERSION"
+            echo "date=$DATE"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node.js
+        if: steps.credential.outputs.ready == 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      # Upstream is material for Claude, not instructions: files Claude Code would load as its own are removed.
+      - name: Fetch claude-hud into .upstream/claude-hud
+        if: steps.credential.outputs.ready == 'true'
+        env:
+          COMMIT: ${{ steps.prepare.outputs.commit }}
+        run: |
+          node scripts/upstream.mjs --dest .upstream/claude-hud --ref "$COMMIT"
+          mkdir -p .repair
+          git -C .upstream/claude-hud ls-files > .repair/upstream-files.txt
+          rm -rf .upstream/claude-hud/.git
+          find .upstream/claude-hud \( -name CLAUDE.md -o -name CLAUDE.local.md -o -name AGENTS.md -o -name .mcp.json \
+            -o -name .claude -o -name .claude.json \) -prune -exec rm -rf {} +
+
+      - name: Download what the checks found
+        if: steps.credential.outputs.ready == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: repair-context
+          path: .repair/context
+
+      # Upstream code ran while these files were written and could have left such files among them too.
+      - name: Remove files Claude Code would load from what the checks found
+        if: steps.credential.outputs.ready == 'true'
+        run: |
+          find .repair \( -name CLAUDE.md -o -name CLAUDE.local.md -o -name AGENTS.md -o -name .mcp.json \
+            -o -name .claude -o -name .claude.json \) -prune -exec rm -rf {} +
+
+      - name: Describe the task
+        if: steps.credential.outputs.ready == 'true'
+        env:
+          REASON: ${{ inputs.reason }}
+          COMMIT: ${{ steps.prepare.outputs.commit }}
+          VERSION: ${{ steps.prepare.outputs.version }}
+        run: printf '{"reason":"%s","upstream":{"commit":"%s","version":"%s"}}\n' "$REASON" "$COMMIT" "$VERSION" > .repair/task.json
+
+      # Claude Code's sandbox needs bubblewrap and socat; Ubuntu 24.04 blocks the user namespaces bubblewrap uses
+      # until the AppArmor restriction is lifted. Without a working sandbox Claude does not run at all.
+      - name: Set up the sandbox
+        id: sandbox
+        if: steps.credential.outputs.ready == 'true'
+        continue-on-error: true
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap socat > /dev/null
+          if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all --die-with-parent true
+          echo "沙箱可用。"
+
+      - name: Read the repair prompt
+        id: prompt
+        if: steps.sandbox.outcome == 'success'
+        run: |
+          delimiter="PROMPT_$(openssl rand -hex 16)"
+          {
+            echo "text<<$delimiter"
+            cat .github/repair-prompt.md
+            echo
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+
+      # Only the tools listed below run without a prompt, and in dontAsk mode everything else is refused.
+      # The settings keep auto and bypass modes off and the sandbox strict: no unsandboxed retries, no automatic
+      # approval of sandboxed commands, no start without a sandbox, no writes to .git or to the runner's files.
+      - name: Run Claude
+        id: claude
+        if: steps.sandbox.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 40
+        uses: anthropics/claude-code-action@v1
+        env:
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
+          CLAUDE_HUD_DIR: ${{ github.workspace }}/.upstream/claude-hud
+        with:
+          prompt: ${{ steps.prompt.outputs.text }}
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.ANTHROPIC_API_KEY == '' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          github_token: ${{ github.token }}
+          settings: |
+            {
+              "disableAutoMode": "disable",
+              "permissions": {
+                "defaultMode": "dontAsk",
+                "disableBypassPermissionsMode": "disable",
+                "disableAutoMode": "disable",
+                "blockWritesOutsideWorkingDirectories": true,
+                "deny": [
+                  "WebFetch",
+                  "WebSearch",
+                  "Read(//proc/**)",
+                  "Read(//sys/**)",
+                  "Edit(/${{ github.workspace }}/.git/**)",
+                  "Edit(/${{ runner.temp }}/**)"
+                ]
+              },
+              "sandbox": {
+                "enabled": true,
+                "failIfUnavailable": true,
+                "allowUnsandboxedCommands": false,
+                "autoAllowBashIfSandboxed": false,
+                "filesystem": {
+                  "denyWrite": [
+                    "${{ github.workspace }}/.git",
+                    "/${{ github.workspace }}/.git",
+                    "${{ runner.temp }}",
+                    "/${{ runner.temp }}"
+                  ]
+                },
+                "credentials": {
+                  "envVars": [
+                    { "name": "ANTHROPIC_API_KEY", "mode": "deny" },
+                    { "name": "CLAUDE_CODE_OAUTH_TOKEN", "mode": "deny" },
+                    { "name": "GITHUB_TOKEN", "mode": "deny" },
+                    { "name": "GH_TOKEN", "mode": "deny" },
+                    { "name": "ACTIONS_RUNTIME_TOKEN", "mode": "deny" },
+                    { "name": "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "mode": "deny" }
+                  ]
+                }
+              }
+            }
+          claude_args: >-
+            --permission-mode dontAsk
+            --max-turns 40
+            --allowedTools "Edit(/src/**),Edit(/test/**),Edit(/scripts/drift.mjs),Edit(/build.mjs),Edit(/paths.mjs),Edit(/.repair/notes.md),Bash(node test/invariants.test.mjs),Bash(node scripts/drift.mjs),Bash(node build.mjs)"
+            --disallowedTools "WebFetch,WebSearch"
+
+      # From here on nothing may fail the job: an attempt that used the model must be recorded, or the next daily
+      # run would try the same upstream commit again.
+      # The sandbox keeps Claude's commands out of .git. Should that ever fail, the post steps of other actions
+      # (checkout's runs git here at the end of the job) still find the repository as it was checked out.
+      - name: Put back the checked-out .git
+        if: always() && steps.prepare.outcome == 'success'
+        continue-on-error: true
+        run: |
+          rm -rf -- .git
+          cp -a -- "$RUNNER_TEMP/base.git" .git
+
+      - name: Collect the changes as a patch
+        id: collect
+        if: steps.credential.outputs.ready == 'true' && steps.prepare.outcome == 'success'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/trusted/collect-patch.mjs" "$RUNNER_TEMP/repair-patch" --git-dir "$RUNNER_TEMP/base.git"
+
+      - name: Upload the patch
+        if: steps.collect.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: repair-patch
+          path: ${{ runner.temp }}/repair-patch/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Sum up
+        id: state
+        if: always()
+        env:
+          READY: ${{ steps.credential.outputs.ready }}
+          SANDBOX: ${{ steps.sandbox.outcome }}
+          CLAUDE: ${{ steps.claude.outcome }}
+          COLLECT: ${{ steps.collect.outcome }}
+          CHANGED: ${{ steps.collect.outputs.changed }}
+        # not-started: a step before Claude failed, so the model was not used and nothing is recorded.
+        run: |
+          if [[ "$READY" != true ]]; then state=no-credential
+          elif [[ "$SANDBOX" == failure ]]; then state=no-sandbox
+          elif [[ "$CLAUDE" == skipped || -z "$CLAUDE" ]]; then state=not-started
+          elif [[ "$COLLECT" != success ]]; then state=agent-failed
+          elif [[ "$CHANGED" == true ]]; then state=patch
+          elif [[ "$CLAUDE" != success ]]; then state=agent-failed
+          else state=no-change
+          fi
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          echo "修复代理的结果：$state"
+
+  verify:
+    name: Test the patch (no secrets)
+    needs: [context, agent]
+    if: ${{ !cancelled() && needs.agent.outputs.state == 'patch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    outputs:
+      result: ${{ steps.result.outputs.result }}
+    steps:
+      - name: Check out the commit the agent started from
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.agent.outputs.base }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Download the patch
+        uses: actions/download-artifact@v8
+        with:
+          name: repair-patch
+          path: ${{ runner.temp }}/repair-patch
+
+      - name: Check the patch
+        id: gate
+        continue-on-error: true
+        env:
+          SHA256: ${{ needs.agent.outputs.sha256 }}
+        run: |
+          echo "$SHA256  $RUNNER_TEMP/repair-patch/patch.diff" | sha256sum --check --strict
+          node scripts/check-patch.mjs "$RUNNER_TEMP/repair-patch/patch.diff"
+
+      - name: Apply the patch
+        id: apply
+        if: steps.gate.outcome == 'success'
+        continue-on-error: true
+        run: git -c core.hooksPath=/dev/null apply --index --whitespace=nowarn -- "$RUNNER_TEMP/repair-patch/patch.diff"
+
+      - name: Check what was applied
+        id: staged
+        if: steps.apply.outcome == 'success'
+        continue-on-error: true
+        run: node scripts/check-patch.mjs --staged
+
+      - name: Fetch claude-hud
+        if: steps.staged.outcome == 'success'
+        env:
+          COMMIT: ${{ needs.agent.outputs.commit }}
+        run: node scripts/upstream.mjs --dest "$RUNNER_TEMP/claude-hud" --ref "$COMMIT"
+
+      - name: Run npm test, the build and the drift report
+        id: checks
+        if: steps.staged.outcome == 'success'
+        env:
+          UPSTREAM_COMMIT: ${{ needs.agent.outputs.commit }}
+          UPSTREAM_VERSION: ${{ needs.agent.outputs.version }}
+          UPSTREAM_DATE: ${{ needs.agent.outputs.date }}
+        run: >-
+          node scripts/checks.mjs --plugin "$RUNNER_TEMP/claude-hud" --report "$RUNNER_TEMP/verify"
+          --commit "$UPSTREAM_COMMIT" --version "$UPSTREAM_VERSION" --date "$UPSTREAM_DATE"
+          test build drift
+
+      - name: Upload the results
+        if: always() && steps.checks.outcome != 'skipped'
+        uses: actions/upload-artifact@v7
+        with:
+          name: repair-verify
+          path: ${{ runner.temp }}/verify/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Sum up
+        id: result
+        if: always()
+        env:
+          GATE: ${{ steps.gate.outcome }}
+          APPLY: ${{ steps.apply.outcome }}
+          STAGED: ${{ steps.staged.outcome }}
+          HARD: ${{ steps.checks.outputs.hard }}
+        # A gate that never ran (the patch could not be downloaded) leaves the result empty: verify did not finish.
+        run: |
+          if [[ "$GATE" == failure || "$STAGED" == failure ]]; then result=refused
+          elif [[ "$GATE" != success ]]; then result=""
+          elif [[ "$APPLY" != success ]]; then result=unapplied
+          elif [[ "$HARD" == pass || "$HARD" == fail ]]; then result=$HARD
+          else result=""
+          fi
+          echo "result=$result" >> "$GITHUB_OUTPUT"
+          echo "验证结果：${result:-没有完成}"
+
+  propose:
+    name: Open the pull request
+    needs: [context, agent, verify]
+    # Goes by the agent's state, not by its job result: a post step that fails after Claude ran must not hide an
+    # attempt that used the model, or the next daily run would pay for the same upstream commit again.
+    if: >-
+      always()
+      && contains(fromJSON('["patch", "no-change", "agent-failed", "no-sandbox"]'), needs.agent.outputs.state)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Check out the commit the agent started from
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.agent.outputs.base }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Download the patch
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: repair-patch
+          path: ${{ runner.temp }}/repair-patch
+
+      - name: Download what the checks found before
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: repair-context
+          path: ${{ runner.temp }}/context
+
+      - name: Download what the checks found after
+        if: needs.agent.outputs.state == 'patch'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: repair-verify
+          path: ${{ runner.temp }}/verify
+
+      - name: Commit, push and open the pull request
+        env:
+          STATE: ${{ needs.agent.outputs.state }}
+          VERIFY_RESULT: ${{ needs.verify.outputs.result }}
+          REASON: ${{ inputs.reason }}
+          COMMIT: ${{ needs.agent.outputs.commit }}
+          VERSION: ${{ needs.agent.outputs.version }}
+          DATE: ${{ needs.agent.outputs.date }}
+          BASE: ${{ needs.agent.outputs.base }}
+          PATCH_SHA256: ${{ needs.agent.outputs.sha256 }}
+          PATCH_DIR: ${{ runner.temp }}/repair-patch
+          VERIFY_DIR: ${{ runner.temp }}/verify
+          CONTEXT_DIR: ${{ runner.temp }}/context
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}
+          OWNER: ${{ github.repository_owner }}
+          OWNER_ID: ${{ github.repository_owner_id }}
+          PUSH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/propose.mjs

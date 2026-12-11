@@ -1,0 +1,4 @@
+{
+  "layout": { "lineLayout": "compact", "showSeparators": true, "pathLevels": 2 },
+  "display": { "showTools": true, "showCost": true, "showDuration": true }
+}

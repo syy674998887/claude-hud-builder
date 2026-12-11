@@ -1,0 +1,68 @@
+# Tests a pull request (or a manual run) against the latest claude-hud release: npm test, the hosted
+# build, and the drift report in the job summary (drift never fails the job).
+# It has a read-only token and no secrets, so pull requests from forks are safe to run.
+name: CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: Test against upstream
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Fetch the latest claude-hud release
+        id: upstream
+        run: node scripts/upstream.mjs --dest "$RUNNER_TEMP/claude-hud"
+
+      - name: Run npm test, the hosted build and the drift report
+        id: checks
+        env:
+          UPSTREAM_COMMIT: ${{ steps.upstream.outputs.commit }}
+          UPSTREAM_VERSION: ${{ steps.upstream.outputs.version }}
+          UPSTREAM_DATE: ${{ steps.upstream.outputs.date }}
+        run: >-
+          node scripts/checks.mjs --plugin "$RUNNER_TEMP/claude-hud" --report "$RUNNER_TEMP/report"
+          --commit "$UPSTREAM_COMMIT" --version "$UPSTREAM_VERSION" --date "$UPSTREAM_DATE"
+          test build drift
+
+      - name: Upload the report
+        if: always() && steps.checks.outcome != 'skipped'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-report
+          path: ${{ runner.temp }}/report/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Fail when a hard check failed
+        if: steps.checks.outputs.hard != 'pass'
+        env:
+          FAILED: ${{ steps.checks.outputs.failed }}
+        run: |
+          echo "::error::有硬性检查没通过：${FAILED:-检查没能运行}。详情见任务摘要。"
+          exit 1

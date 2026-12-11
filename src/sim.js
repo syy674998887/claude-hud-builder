@@ -192,13 +192,10 @@ function needsTranscript(config, stdin, hud) {
 }
 
 /**
- * Renders the demo for one raw config object, the way renderStdin() in the plugin's src/main.ts does,
- * with the demo standing in for the files and probes a real render reads.
- * `hud` is { mergeConfig, renderLines, setLanguage, getUsageFromStdin, isContextUnreported }.
+ * The RenderContext renderStdin() in the plugin's src/main.ts would build for one merged config, with the
+ * demo standing in for the files and probes a real render reads.
  */
-export function renderHud(hud, rawConfig, { demo, patch = {}, width, now }) {
-  const config = hud.mergeConfig(structuredClone(rawConfig));
-  hud.setLanguage(config.language);
+export function renderContext(hud, config, { demo, patch = {} }) {
   const data = mergeDeep(demo, patch);
   const stdin = data.stdin;
   const display = config.display;
@@ -208,7 +205,7 @@ export function renderHud(hud, rawConfig, { demo, patch = {}, width, now }) {
     : null;
   const vcsEnabled = data.gitStatus?.vcs === "jj" ? config.jjStatus.enabled : config.gitStatus.enabled;
 
-  const context = {
+  return {
     stdin,
     transcript: needsTranscript(config, stdin, hud) ? data.transcript : EMPTY_TRANSCRIPT,
     ...(display.showConfigCounts ? data.counts : NO_COUNTS),
@@ -221,5 +218,14 @@ export function renderHud(hud, rawConfig, { demo, patch = {}, width, now }) {
     extraLabel: null,
     authInfo: display.showAuth || display.showAuthUser ? data.authInfo : null
   };
-  return hud.renderLines(context, width, now);
+}
+
+/**
+ * Renders the demo for one raw config object, the way renderStdin() does.
+ * `hud` is { mergeConfig, renderLines, setLanguage, getUsageFromStdin, isContextUnreported }.
+ */
+export function renderHud(hud, rawConfig, { demo, patch = {}, width, now }) {
+  const config = hud.mergeConfig(structuredClone(rawConfig));
+  hud.setLanguage(config.language);
+  return hud.renderLines(renderContext(hud, config, { demo, patch }), width, now);
 }
