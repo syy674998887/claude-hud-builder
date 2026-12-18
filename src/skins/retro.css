@@ -1,0 +1,162 @@
+/* 复古: the look of mid-90s desktop software as a genre. A grey page; panels and buttons raised with bevels (light on
+   the top and left, dark on the bottom and right) that sink when pressed; white fields sunk into the grey; navy title
+   bars with white text over the steps and panels; navy for what is selected; a dotted focus rectangle; the system
+   dialog fonts of the time. Every bevel is a 1px border plus a 1px inset shadow, so nothing changes size. */
+html[data-skin="retro"] {
+  color-scheme: light;
+  --paper: #c0c0c0;
+  --sheet: #c0c0c0;
+  --field: #ffffff;
+  --ink: #000000;
+  --on-ink: #ffffff;
+  --slate: #404040;
+  --line: #808080;
+  --marker: #000080;
+  --marker-ink: #ffffff;
+  --warn: #8b0000;
+  --tray: #c0c0c0;
+  --on-tray: #000000;
+  --page-bg: var(--paper);
+  --sheet-bg: var(--sheet);
+  --stage-bg: var(--paper);
+  --hover: #d4d4d4;
+  --focus: #000000;
+  --marker-wash: rgba(0, 0, 128, 0.12);
+  --term-edge: transparent;
+  --tray-soft: #404040;
+  --tray-line: #808080;
+  --tray-rule: #808080;
+  --tray-rule-soft: #a6a6a6;
+  --body: Tahoma, "MS Sans Serif", "Microsoft Sans Serif", "PingFang SC", "Hiragino Sans GB", SimSun, "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --head: Tahoma, "MS Sans Serif", "Microsoft Sans Serif", "PingFang SC", "Hiragino Sans GB", SimSun, "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --head-weight: 700;
+  --bw: 1px;
+  --rule-w: 1px;
+  --r-xs: 0;
+  --r-s: 0;
+  --r-m: 0;
+  --r-pill: 0;
+  /* the inner line of a bevel; the outer line is the border */
+  --shadow-card: inset 1px 1px 0 0 #ffffff, inset -1px -1px 0 0 #808080;
+  --shadow-btn: inset 1px 1px 0 0 #dfdfdf, inset -1px -1px 0 0 #808080;
+}
+
+/* ---- bevels ---- */
+/* raised: a button */
+html[data-skin="retro"] .plain-btn, html[data-skin="retro"] .primary-btn, html[data-skin="retro"] .choice,
+html[data-skin="retro"] .seg button, html[data-skin="retro"] .tag, html[data-skin="retro"] .sw,
+html[data-skin="retro"] .tray .primary, html[data-skin="retro"] .step-n, html[data-skin="retro"] .style-now {
+  border-color: #ffffff #0a0a0a #0a0a0a #ffffff; background: #c0c0c0; color: #000000; box-shadow: var(--shadow-btn);
+}
+/* raised: a window or a panel (cards, blocks and panels take the inner line from --shadow-card already, and the drop
+   marks on a block replace it, so only the stage and the steps get it here) */
+html[data-skin="retro"] .style-card, html[data-skin="retro"] .block, html[data-skin="retro"] .right,
+html[data-skin="retro"] .import, html[data-skin="retro"] .stage, html[data-skin="retro"] .step {
+  border: 1px solid; border-color: #dfdfdf #0a0a0a #0a0a0a #dfdfdf; background: #c0c0c0;
+}
+html[data-skin="retro"] .stage, html[data-skin="retro"] .step { box-shadow: var(--shadow-card); }
+/* sunken: a field to type in */
+html[data-skin="retro"] .stage select, html[data-skin="retro"] .skin-ctl select, html[data-skin="retro"] .option input[type="number"], html[data-skin="retro"] .option input[type="text"],
+html[data-skin="retro"] .option textarea, html[data-skin="retro"] .import textarea, html[data-skin="retro"] .notes textarea,
+html[data-skin="retro"] .sw-own input, html[data-skin="retro"] .how code {
+  border-color: #808080 #ffffff #ffffff #808080; background: #ffffff; color: #000000; box-shadow: inset 1px 1px 0 0 #0a0a0a, inset -1px -1px 0 0 #dfdfdf;
+}
+/* pressed in: a button held down, or a toggle that is on */
+html[data-skin="retro"] .plain-btn:active, html[data-skin="retro"] .primary-btn:active:not(:disabled), html[data-skin="retro"] .choice:active:not(:disabled),
+html[data-skin="retro"] .seg button:active, html[data-skin="retro"] .sw:active, html[data-skin="retro"] .tray .primary:active:not(:disabled),
+html[data-skin="retro"] .plain-btn[aria-expanded="true"], html[data-skin="retro"] .choice[aria-pressed="true"],
+html[data-skin="retro"] .seg button[aria-pressed="true"], html[data-skin="retro"] .sw[aria-pressed="true"], html[data-skin="retro"] .sw-hex.on {
+  border-color: #0a0a0a #ffffff #ffffff #0a0a0a; background: #e3e3e3; color: #000000; box-shadow: inset 1px 1px 0 0 #808080, inset -1px -1px 0 0 #dfdfdf;
+}
+/* builder.css recolours the border of a hovered choice and main button; the bevel stays (held down, the rules above win) */
+html[data-skin="retro"] .primary-btn:not(:active):hover:not(:disabled),
+html[data-skin="retro"] .choice:not([aria-pressed="true"]):not(:active):hover:not(:disabled) { border-color: #ffffff #0a0a0a #0a0a0a #ffffff; }
+/* No hover in the originals; a face a shade lighter says what the pointer is on. */
+html[data-skin="retro"] .plain-btn:not([aria-expanded="true"]):not(:active):hover, html[data-skin="retro"] .primary-btn:not(:active):hover:not(:disabled),
+html[data-skin="retro"] .choice:not([aria-pressed="true"]):not(:active):hover:not(:disabled), html[data-skin="retro"] .seg button:not([aria-pressed="true"]):not(:active):hover,
+html[data-skin="retro"] .tag:not(.on):hover, html[data-skin="retro"] .sw:not([aria-pressed="true"]):not(.on):not(:active):hover,
+html[data-skin="retro"] .tray .primary:not(:active):hover:not(:disabled) { background: #cbcbcb; }
+/* the default button carries an extra black frame */
+html[data-skin="retro"] .primary-btn, html[data-skin="retro"] .tray .primary { font-weight: 700; box-shadow: 0 0 0 1px #0a0a0a, var(--shadow-btn); }
+html[data-skin="retro"] .primary-btn:active:not(:disabled), html[data-skin="retro"] .tray .primary:active:not(:disabled) { box-shadow: 0 0 0 1px #0a0a0a, inset 1px 1px 0 0 #808080, inset -1px -1px 0 0 #dfdfdf; }
+/* a dotted focus rectangle */
+html[data-skin="retro"] :focus-visible { outline-style: dotted; }
+
+/* ---- type and the page's title bar ---- */
+html[data-skin="retro"] .top { padding: 3px 8px; background: #000080; color: #ffffff; }
+html[data-skin="retro"] .top h1 { font-size: 20px; letter-spacing: 0; }
+html[data-skin="retro"] .skin-ctl { color: #ffffff; }
+html[data-skin="retro"] .top :focus-visible { outline-color: #ffffff; }
+html[data-skin="retro"] .lede { color: var(--ink); }
+html[data-skin="retro"] .link, html[data-skin="retro"] #use-note .link { color: #0000ee; }
+html[data-skin="retro"] .about a { color: #0000ee; }
+
+/* ---- the live HUD: a toolbar window with a sunken display ---- */
+html[data-skin="retro"] .stage { padding: 8px 10px 10px; }
+html[data-skin="retro"] .stage-bar { color: var(--ink); }
+html[data-skin="retro"] body .term { border-radius: 0; box-shadow: -1px -1px 0 0 #0a0a0a, 1px 1px 0 0 #dfdfdf, -2px -2px 0 0 #808080, 2px 2px 0 0 #ffffff; }
+html[data-skin="retro"] .stage-note { color: var(--ink); }
+
+/* ---- the steps: windows with navy title bars ---- */
+html[data-skin="retro"] .step { padding: 4px 12px 14px; }
+html[data-skin="retro"] .step > h2, html[data-skin="retro"] #tune > summary { background: #000080; color: #ffffff; box-shadow: -8px 0 0 0 #000080, 8px 0 0 0 #000080; }
+html[data-skin="retro"] .step > h2 { padding: 4px 0; }
+html[data-skin="retro"] .step > h2, html[data-skin="retro"] .step-t { font-size: 16px; }
+html[data-skin="retro"] .step > h2 + .hint { margin-top: 8px; }
+html[data-skin="retro"] .step-n { min-width: 1.5em; border-style: solid; border-width: 1px; border-radius: 0; font-weight: 700; vertical-align: 1px; }
+/* #tune's own rule draws a top line and a top padding with an id selector, so it is restated here */
+html[data-skin="retro"] #tune { padding: 4px 12px 14px; border-top-color: #dfdfdf; }
+html[data-skin="retro"] #tune:not([open]) { padding-bottom: 4px; }
+html[data-skin="retro"] #tune > summary::before { border-color: transparent transparent transparent #ffffff; }
+html[data-skin="retro"] #tune > summary .hint { color: #dfdfdf; }
+html[data-skin="retro"] #tune > summary:hover { background: #0a0a9a; box-shadow: -8px 0 0 0 #0a0a9a, 8px 0 0 0 #0a0a9a; }
+
+/* ---- step 1: every style is a small window; the one in use is the active window ---- */
+html[data-skin="retro"] .style-card { --card-pad: 5px; --pic-pad: 10px; padding-top: 5px; padding-bottom: 7px; }
+/* the title bar reaches out 2px each side, as far as the sunken picture under it */
+html[data-skin="retro"] .style-head { padding: 2px 3px 2px 6px; background: #737373; color: #ffffff; box-shadow: -2px 0 0 0 #737373, 2px 0 0 0 #737373; }
+html[data-skin="retro"] .style-name { font-size: 15px; }
+html[data-skin="retro"] .style-blurb { padding: 3px 6px 0; color: var(--ink); }
+html[data-skin="retro"] .style-card[aria-pressed="true"] { border-color: #dfdfdf #0a0a0a #0a0a0a #dfdfdf; box-shadow: var(--shadow-card); }
+html[data-skin="retro"] .style-card[aria-pressed="true"] .style-head { background: #000080; box-shadow: -2px 0 0 0 #000080, 2px 0 0 0 #000080; }
+html[data-skin="retro"] .style-now { padding: 0 6px; border-style: solid; border-width: 1px; font-weight: 400; line-height: 16px; }
+html[data-skin="retro"] .style-card:not([aria-pressed="true"]):hover .style-head { background: #5a5a5a; box-shadow: -2px 0 0 0 #5a5a5a, 2px 0 0 0 #5a5a5a; }
+html[data-skin="retro"] .style-card:active { border-color: #0a0a0a #ffffff #ffffff #0a0a0a; box-shadow: inset 1px 1px 0 0 #808080, inset -1px -1px 0 0 #dfdfdf; }
+
+/* ---- step 2 and the editor ---- */
+html[data-skin="retro"] .hosted-note { border: 1px solid #000000; background: #ffffe1; color: #000000; }
+html[data-skin="retro"] .boot-fail { border: 1px solid #000000; }
+html[data-skin="retro"] .import { padding: 4px 12px 14px; }
+html[data-skin="retro"] .import-title, html[data-skin="retro"] .right h2 { padding: 3px 0; background: #000080; color: #ffffff; font-weight: 700; box-shadow: -8px 0 0 0 #000080, 8px 0 0 0 #000080; }
+html[data-skin="retro"] .import .hint { margin-top: 8px; }
+html[data-skin="retro"] .right { padding: 4px 12px 14px; }
+html[data-skin="retro"] .work h2, html[data-skin="retro"] #whole h2 { font-size: 16px; }
+html[data-skin="retro"] #whole { box-shadow: inset 0 1px 0 0 #ffffff; }
+html[data-skin="retro"] .role { box-shadow: 0 1px 0 0 #ffffff; }
+
+/* ---- tags and the board: highlighted like a selected item ---- */
+/* A tag in the HUD is a toggle held down; the one whose details are open is the selected item, navy with a dotted
+   rectangle, the way a list showed the item it was on. */
+html[data-skin="retro"] .tag.on { border-color: #0a0a0a #ffffff #ffffff #0a0a0a; background: #e3e3e3; color: #000000; box-shadow: inset 1px 1px 0 0 #808080, inset -1px -1px 0 0 #dfdfdf; }
+html[data-skin="retro"] .tag.on .tag-x { color: #000000; }
+html[data-skin="retro"] .tag.sel { background: #000080; color: #ffffff; box-shadow: none; outline: 1px dotted #ffffff; outline-offset: -4px; }
+html[data-skin="retro"] .tag.sel .tag-x { color: #ffffff; }
+html[data-skin="retro"] .tag.auto { border-style: dashed; }
+html[data-skin="retro"] .chip.sel { outline: 1px dotted #ffffff; outline-offset: -3px; }
+html[data-skin="retro"] .chip.sel:focus-visible { outline: 2px dotted var(--focus); outline-offset: 2px; }
+html[data-skin="retro"] .row-n { color: var(--ink); }
+
+/* ---- colours ---- */
+html[data-skin="retro"] .sw > i:first-child:not(.now) { box-shadow: inset 1px 1px 0 0 #808080, inset -1px -1px 0 0 #ffffff; }
+html[data-skin="retro"] input[type="checkbox"] { accent-color: #000080; }
+
+/* ---- the footer: a status bar ---- */
+html[data-skin="retro"] .about { padding: 3px 8px; border: 1px solid; border-color: #808080 #ffffff #ffffff #808080; color: var(--ink); }
+
+/* ---- the tray: a taskbar ---- */
+html[data-skin="retro"] .tray { box-shadow: 0 -1px 0 0 #808080, inset 0 1px 0 0 #dfdfdf, inset 0 2px 0 0 #ffffff; }
+html[data-skin="retro"] .tray-panel { box-shadow: 0 1px 0 0 #ffffff; }
+/* A pressed toggle differs from a raised one by its bevel and a slightly lighter face only, so it is bold as well. */
+html[data-skin="retro"] .choice[aria-pressed="true"], html[data-skin="retro"] .seg button[aria-pressed="true"] { font-weight: 700; }
+html[data-skin="retro"] .link:hover, html[data-skin="retro"] #use-note .link:hover { color: #000080; }
+html[data-skin="retro"] #tune > summary:focus-visible { outline-color: #ffffff; outline-offset: -4px; }

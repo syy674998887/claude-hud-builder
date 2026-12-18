@@ -1,0 +1,111 @@
+/* 玻璃: frosted glass over a still aurora. */
+html[data-skin="glass"] {
+  color-scheme: dark;
+  --paper: #3f307e;
+  --sheet: #523ca8;
+  --field: #0d1233;
+  --ink: #eef1ff;
+  --on-ink: #11163a;
+  --slate: #bcc3e6;
+  --line: #4e5791;
+  --marker: #67e8f9;
+  --marker-ink: #083344;
+  --warn: #ffb497;
+  --tray: #2e3043;
+  --on-tray: #f4f6ff;
+  --page-bg: #0a0e27;
+  --sheet-bg: rgba(255, 255, 255, 0.08);
+  --stage-bg: rgba(10, 14, 39, 0.75);
+  --hover: rgba(255, 255, 255, 0.1);
+  --focus: #ffffff;
+  --marker-wash: rgba(103, 232, 249, 0.14);
+  --term-edge: rgba(255, 255, 255, 0.14);
+  --tray-soft: rgba(244, 246, 255, 0.72);
+  --tray-line: rgba(244, 246, 255, 0.3);
+  --tray-rule: rgba(244, 246, 255, 0.14);
+  --tray-rule-soft: rgba(244, 246, 255, 0.08);
+  --body: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --head: var(--body);
+  --head-weight: 600;
+  --bw: 1px;
+  --rule-w: 1px;
+  --r-xs: 6px;
+  --r-s: 10px;
+  --r-m: 18px;
+  --r-pill: 999px;
+  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 12px 28px -16px rgba(2, 4, 20, 0.85);
+  --shadow-btn: 0 0 0 0 transparent;
+  accent-color: #67e8f9;
+}
+/* The aurora: a few soft fields of colour, held still behind the page while it scrolls. It is a fixed layer of its own
+   rather than a fixed background, which phones draw as if it scrolled. Kept low in the window, below where the HUD
+   sticks, and dim enough that text stays readable on its brightest part. */
+html[data-skin="glass"] body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(46vmax 28vmax at 92% 74%, rgba(34, 211, 238, 0.24) 0%, rgba(34, 211, 238, 0.14) 35%, rgba(34, 211, 238, 0.035) 70%, rgba(34, 211, 238, 0) 100%),
+    radial-gradient(52vmax 32vmax at 6% 84%, rgba(139, 92, 246, 0.42) 0%, rgba(139, 92, 246, 0.25) 35%, rgba(139, 92, 246, 0.06) 70%, rgba(139, 92, 246, 0) 100%),
+    radial-gradient(50vmax 26vmax at 56% 112%, rgba(236, 72, 153, 0.28) 0%, rgba(236, 72, 153, 0.16) 35%, rgba(236, 72, 153, 0.04) 70%, rgba(236, 72, 153, 0) 100%);
+}
+
+/* The blur goes only where something scrolls under the glass: the sticky HUD and the tray. The cards and panels sit
+   over nothing but the still, smooth aurora, where a blur would cost a pass per card on every scrolled frame and
+   show nothing. */
+html[data-skin="glass"] .stage {
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  backdrop-filter: blur(20px) saturate(150%);
+}
+html[data-skin="glass"] .tray {
+  background: rgba(9, 12, 34, 0.85);
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
+  backdrop-filter: blur(24px) saturate(150%);
+}
+/* Without blur the bars that stick go solid, so nothing reads through them; so does everything for anyone who asks
+   their system for less transparency. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  html[data-skin="glass"] { --stage-bg: #0a0e27; }
+  html[data-skin="glass"] .tray { background: #0c1030; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  html[data-skin="glass"] { --stage-bg: #0a0e27; --sheet-bg: #1b2143; }
+  html[data-skin="glass"] .tray { background: #0c1030; }
+}
+
+html[data-skin="glass"] .right,
+html[data-skin="glass"] .import {
+  border: var(--bw) solid var(--line);
+  border-top-color: rgba(255, 255, 255, 0.32);
+  border-radius: var(--r-m);
+}
+html[data-skin="glass"] .hosted-note {
+  border: var(--bw) solid var(--line);
+  border-left: 3px solid var(--marker);
+  border-radius: var(--r-s);
+}
+
+html[data-skin="glass"] .top h1 { text-shadow: 0 0 28px rgba(167, 139, 250, 0.45); }
+/* The style in use glows a little in the accent, besides its ring and the words 正在用. */
+html[data-skin="glass"] .style-card[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--marker), 0 0 26px -6px rgba(103, 232, 249, 0.55), var(--shadow-card); }
+
+/* The main buttons carry the aurora; pointing at one lifts it a little. */
+html[data-skin="glass"] .primary-btn,
+html[data-skin="glass"] .tray .primary {
+  border-color: transparent;
+  background: linear-gradient(120deg, #67e8f9, #a5b4fc 60%, #d8b4fe);
+}
+html[data-skin="glass"] .primary-btn:hover:not(:disabled),
+html[data-skin="glass"] .tray .primary:hover:not(:disabled) {
+  border-color: transparent;
+  filter: brightness(1.1);
+}
+
+/* A ring keeps the darkest and the lightest colour dots visible on glass. */
+html[data-skin="glass"] .sw > i:first-child:not(.now) { box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.24); }
+
+/* The lists the browser opens from a <select> follow the page where the browser lets them. */
+html[data-skin="glass"] option { background-color: #141a3f; color: #eef1ff; }

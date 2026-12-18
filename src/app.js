@@ -8,6 +8,7 @@ import { ansiToHtml, escapeHtml, xterm256 } from "./ansi.js";
 import { buildCatalog, holds } from "./catalog.js";
 import { createModel, getPath } from "./model.js";
 import { makeDemo, renderCard, renderHud, SCENARIOS } from "./sim.js";
+import { DEFAULT_SKIN, skins } from "./skins.js";
 
 // configProblems is read through the namespace: an older claude-hud without it still loads the page.
 const { checkValue, mergeConfig } = hudConfig;
@@ -40,6 +41,10 @@ const FIXED_AT_START = { key: "display.customLinePosition", is: "first" };
 const FILE_LIST_KEY = "gitStatus.showFileStats";
 // The ready-made looks. Each is drawn on a card at one fixed width (CARD_COLUMNS), whatever the preview's.
 const STYLES = Array.isArray(catalog.styles) ? catalog.styles : [];
+// The page's own looks (页面风格). A skin restyles the page around the HUD and nothing else: nothing in the model, the
+// preview or the copied text depends on it.
+const SKINS = skins.map((skin) => skin.id);
+const isSkin = (id) => SKINS.includes(id);
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -633,7 +638,7 @@ function adopt(saved) {
   }
 }
 function viewFrom(saved) {
-  const fresh = { scenario: SCENARIOS[0].id, width: 140, theme: "dark", selected: null, notes: "", tune: false, picked: false };
+  const fresh = { scenario: SCENARIOS[0].id, width: 140, theme: "dark", selected: null, notes: "", tune: false, picked: false, skin: null };
   if (!isObject(saved)) return fresh;
   const widths = $$("#width option").map((option) => Number(option.value));
   return {
@@ -645,7 +650,10 @@ function viewFrom(saved) {
     // Saves from before the editor was folded away have no such field, and keep it folded.
     tune: saved.tune === true,
     // Whether the HUD began as a style the visitor picked; see fromStyle().
-    picked: saved.picked === true
+    picked: saved.picked === true,
+    // The skin the visitor picked from the list, and none until they pick: a visitor who never picked follows the
+    // default, also after the default changes. See showSkin() for the skin in effect.
+    skin: isSkin(saved.skin) ? saved.skin : null
   };
 }
 
@@ -870,6 +878,44 @@ $("#use-note").addEventListener("click", (event) => {
   showImport(true);
 });
 
+// ---------- the page's look ----------
+
+/**
+ * Puts a skin on the page: on <html data-skin>, which the stylesheet styles by, and in the list that picks it.
+ * The skin in effect and view.skin can differ. view.skin is what the visitor picked from the list, and save() keeps
+ * only that; a ?skin=<id> in the address shows its skin for the visit without being picked, so it is never saved,
+ * however often the page saves for other reasons, and the visitor's own pick comes back without it.
+ */
+function showSkin(id) {
+  document.documentElement.dataset.skin = id;
+  $("#skin").value = id;
+}
+
+/** Drops ?skin= from the address once the visitor picks a skin, so that a reload shows their pick, not the address's. */
+function forgetSkinParam() {
+  try {
+    const url = new URL(location.href);
+    if (!url.searchParams.has("skin")) return;
+    url.searchParams.delete("skin");
+    history.replaceState(history.state, "", url.href);
+  } catch {
+    // An address the browser will not rewrite keeps its ?skin=, whose skin a reload then shows again.
+  }
+}
+
+$("#skin").addEventListener("change", (event) => {
+  const id = event.target.value;
+  if (!isSkin(id)) return;
+  showSkin(id);
+  view.skin = id;
+  forgetSkinParam();
+  save();
+  // Fonts, borders and padding differ between skins, and the sticky HUD's height with them: it is measured now, and
+  // again once the browser has drawn the new look.
+  stageHeight();
+  requestAnimationFrame(stageHeight);
+});
+
 // ---------- events: drag and drop on the board ----------
 
 let dragging = null;
@@ -1011,6 +1057,11 @@ if (STYLES.length === 0) {
 }
 tune.open = view.tune;
 syncTune();
+// The skin in effect is the one the script in <head> put on the page before it was first drawn: ?skin=<id>, else
+// view.skin, else the default. A page where that script never ran keeps the default its <html> was built with, and
+// an <html> naming no skin this page has gets the visitor's own pick, or the default when they never picked.
+const shownSkin = document.documentElement.dataset.skin;
+showSkin(isSkin(shownSkin) ? shownSkin : view.skin ?? DEFAULT_SKIN);
 if (pasted) {
   $("#import-text").value = JSON.stringify(pasted, null, 2);
   const problems = problemsOf(pasted);
@@ -1039,7 +1090,10 @@ window.__builder = {
   // The lines a style's card drew; none for an id no card drew.
   styleLines: (id) => [...(cardLines.get(id) ?? [])],
   // The unchanged settings the copy states all the same, as [key, value] pairs; none unless the HUD is or began as a style.
-  keeps: () => keeps().map((entry) => [entry.key, entry.value])
+  keeps: () => keeps().map((entry) => [entry.key, entry.value]),
+  // The page's own look: the skin in effect, and the ids of every skin the list offers.
+  skin: () => document.documentElement.dataset.skin,
+  skins: () => [...SKINS]
 };
 // A slow start can outlast the boot check's timer; the page works now, so its warning must not stay up.
 $("#boot-fail").hidden = true;

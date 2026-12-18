@@ -5,17 +5,21 @@
 // validation), so nothing here quotes HUD text and the checks keep meaning the same when the plugin changes.
 // Usage: node test/invariants.test.mjs [claude-hud-folder]      (or set CLAUDE_HUD_DIR)
 // The random walk prints its seed; HUD_TEST_SEED=<seed> replays the same walk.
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import vm from "node:vm";
 import { pluginRoot as findPlugin, readConfig } from "../paths.mjs";
-import { stripAnsi } from "../src/ansi.js";
+import { escapeHtml, stripAnsi } from "../src/ansi.js";
 import { parseAccepts } from "../src/accepts.js";
 import { buildCatalog, schemaFrom } from "../src/catalog.js";
 import { createModel, getPath, setPath } from "../src/model.js";
 import { OVERLAY } from "../src/overlay.js";
 import { CARD_COLUMNS, makeDemo, renderCard, renderHud, SCENARIOS } from "../src/sim.js";
+import { DEFAULT_SKIN, ROOT_SKIN, skins as pageSkins } from "../src/skins.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const pluginDir = findPlugin(process.argv[2] || process.env.CLAUDE_HUD_DIR);
@@ -43,7 +47,8 @@ const INV = {
   throws: "7 no action throws",
   actions: "7 actions do what they say",
   synthetic: "8 synthetic upstream",
-  styles: "9 styles"
+  styles: "9 styles",
+  skins: "10 skins"
 };
 const failures = new Map();
 const SHOWN_PER_INVARIANT = 12;
@@ -990,6 +995,558 @@ function checkCleaning(ctx) {
   }
 }
 
+// ---------- invariant 10: the page's skins ----------
+
+// A skin restyles the page around the HUD and never the HUD (页面风格 in README.md). src/skins.js lists the skins: the
+// first is the default look, the :root block of src/builder.css, and each other one is src/skins/<id>.css. Each file
+// is held here to every rule for skins that a reading of its text can check, and the built page to carrying them all
+// and to picking the skin before it is drawn; the browser test checks the rest in Chrome. None of this trusts the
+// build's own check of the files: they are read and checked again here.
+const SRC = path.join(HERE, "..", "src");
+// The twelve colour tokens: each is one opaque colour, set once, so that text can be measured against what it sits on.
+const SKIN_COLOURS = ["paper", "sheet", "field", "ink", "on-ink", "slate", "line", "marker", "marker-ink", "warn", "tray", "on-tray"];
+// Text, what it sits on, and the least contrast between the two (WCAG's ratio).
+const SKIN_CONTRAST = [["ink", "paper", 7], ["ink", "sheet", 7], ["ink", "field", 7], ["slate", "paper", 4.5], ["slate", "sheet", 4.5],
+  ["on-ink", "ink", 4.5], ["marker-ink", "marker", 4.5], ["warn", "paper", 4.5], ["warn", "sheet", 4.5], ["on-tray", "tray", 7]];
+// Selectors that reach the HUD (the preview, the cards' pictures, their lines), and its colour classes.
+const HUD_SELECTOR = /\.(?:term|style-term|ln|dim|stage-empty)(?![\w-])|#preview(?![\w-])/;
+const HUD_COLOUR_CLASS = /\.c-[\w-]/;
+// What a skin leaves alone there: the HUD's colours, and what sets its text out in columns.
+const HUD_PROPERTY = /^(?:background(?:-[a-z-]+)?|color|-webkit-text-fill-color|-webkit-text-stroke(?:-[a-z-]+)?|opacity|filter|mix-blend-mode|font(?:-[a-z-]+)?|letter-spacing|word-spacing|white-space|tab-size|text-transform|text-shadow)$/;
+// What hides, moves or resizes a working part; a pseudo-element of the skin's own may use them.
+const PLACE_PROPERTY = /^(?:display|position|visibility|pointer-events|order)$/;
+const PSEUDO_ELEMENT = /::|:(?:before|after|first-line|first-letter)(?![\w-])/i;
+// Font stacks: each ends in a generic family, after a font that carries Chinese.
+const FONT_TOKENS = ["--body", "--head", "--serif", "--sans"];
+// A value that only defers to the cascade.
+const CSS_WIDE = /^(?:inherit|initial|unset|revert|revert-layer)$/i;
+const GENERIC_FAMILY = /(?:^|,)\s*(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-serif|ui-sans-serif|ui-monospace|ui-rounded|math|emoji|fangsong)\s*$/i;
+const CHINESE_FONT = /pingfang|hiragino sans gb|microsoft yahei|songti|stsong|simsun|simhei|heiti|kaiti|fangsong|yuanti|cjk|source han|wenquanyi|noto (?:sans|serif) sc|sarasa|lxgw|dengxian/i;
+const NAMED_COLOURS = new Set(("aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood " +
+  "cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey " +
+  "darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey " +
+  "darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite " +
+  "gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon " +
+  "lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue " +
+  "lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid " +
+  "mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin " +
+  "navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff " +
+  "peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver " +
+  "skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow " +
+  "yellowgreen").split(" "));
+
+/**
+ * A stylesheet split the way a browser splits it, as far as the checks on skins need: comments dropped, strings and
+ * url() kept whole, ( ) and [ ] kept together. Gives every rule, @media / @supports block, other at-rule and statement
+ * in order, each with the blocks around it and its line, the declarations of each rule, and what is wrong with the
+ * text itself: a comment, string, bracket or block left open swallows what follows it, on the page another skin.
+ */
+function readCss(text) {
+  const problems = [];
+  const nodes = [];
+  const breaks = [...text.matchAll(/\n/g)].map((match) => match.index);
+  const lineOf = (index) => {
+    let low = 0;
+    let high = breaks.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (breaks[middle] < index) low = middle + 1;
+      else high = middle;
+    }
+    return low + 1;
+  };
+  const urlOpen = /url\(\s*(?=[^\s"')])/iy;
+  let at = 0;
+  /** Reads up to the first of `stops` outside comments, strings, url(), ( ) and [ ]; a comment reads as a space. */
+  function scan(stops) {
+    let out = "";
+    let first = -1;
+    let depth = 0;
+    const keep = (end) => {
+      if (first < 0 && /\S/.test(text.slice(at, end))) first = at;
+      out += text.slice(at, end);
+      at = end;
+    };
+    while (at < text.length) {
+      const char = text[at];
+      urlOpen.lastIndex = at;
+      if (char === "/" && text[at + 1] === "*") {
+        const end = text.indexOf("*/", at + 2);
+        if (end < 0) {
+          problems.push(`line ${lineOf(at)}: a comment that is never closed`);
+          at = text.length;
+          break;
+        }
+        out += " ";
+        at = end + 2;
+      } else if (char === '"' || char === "'") {
+        let end = at + 1;
+        while (end < text.length && text[end] !== char && text[end] !== "\n") end += text[end] === "\\" ? 2 : 1;
+        if (text[end] !== char) problems.push(`line ${lineOf(at)}: a string that is never closed`);
+        keep(Math.min(end + 1, text.length));
+      } else if (!/[\w-]/.test(text[at - 1] ?? "") && urlOpen.test(text)) {
+        const end = text.indexOf(")", at);
+        if (end < 0) problems.push(`line ${lineOf(at)}: a url( that is never closed`);
+        keep(end < 0 ? text.length : end + 1);
+      } else if (depth === 0 && stops.includes(char)) {
+        return { text: out, stop: char, line: lineOf(first < 0 ? at : first) };
+      } else {
+        if (char === "(" || char === "[") depth += 1;
+        else if ((char === ")" || char === "]") && depth > 0) depth -= 1;
+        keep(at + 1);
+      }
+    }
+    if (depth > 0) problems.push(`line ${lineOf(first < 0 ? at : first)}: a ( or [ that is never closed`);
+    return { text: out, stop: "", line: lineOf(first < 0 ? at : first) };
+  }
+  /** Skips the rest of a block whose { has just been read. */
+  function skip(line) {
+    for (let depth = 1; depth > 0;) {
+      const { stop } = scan("{}");
+      if (stop === "") {
+        problems.push(`line ${line}: a block that is never closed`);
+        return;
+      }
+      at += 1;
+      depth += stop === "{" ? 1 : -1;
+    }
+  }
+  /** The declarations of a rule whose { has just been read, up to its }. */
+  function declarations(line) {
+    const found = [];
+    for (;;) {
+      const piece = scan("{};");
+      const words = piece.text.replace(/\s+/g, " ").trim();
+      if (piece.stop === "{") {
+        problems.push(`line ${piece.line}: a rule nested inside another rule ("${words}")`);
+        at += 1;
+        skip(piece.line);
+        continue;
+      }
+      if (words !== "") {
+        const colon = words.indexOf(":");
+        if (colon <= 0) problems.push(`line ${piece.line}: "${words}" is not a declaration`);
+        else found.push({ name: words.slice(0, colon).trim(), value: words.slice(colon + 1).trim(), line: piece.line });
+      }
+      if (piece.stop === "") {
+        problems.push(`line ${line}: a rule that is never closed`);
+        return found;
+      }
+      at += 1;
+      if (piece.stop === "}") return found;
+    }
+  }
+  /** The rules of the sheet, or of an @media / @supports block, up to its } or the end. */
+  function list(within) {
+    for (;;) {
+      const piece = scan("{};");
+      const prelude = piece.text.replace(/\s+/g, " ").trim();
+      if (piece.stop === "") {
+        if (prelude !== "") problems.push(`line ${piece.line}: "${prelude}" ends the file with no { } after it`);
+        if (within.length > 0) problems.push(`the block of ${within.at(-1)} is never closed`);
+        return;
+      }
+      at += 1;
+      if (piece.stop === "}") {
+        if (prelude !== "") problems.push(`line ${piece.line}: "${prelude}" stands before a } with no { of its own`);
+        if (within.length > 0) return;
+        problems.push(`line ${piece.line}: a } that closes nothing`);
+      } else if (piece.stop === ";") {
+        if (prelude !== "") nodes.push({ kind: "statement", prelude, within, line: piece.line });
+      } else if (/^@(?:media|supports)\b/i.test(prelude)) {
+        nodes.push({ kind: "group", prelude, within, line: piece.line });
+        list([...within, prelude]);
+      } else if (prelude.startsWith("@")) {
+        nodes.push({ kind: "at-rule", prelude, within, line: piece.line });
+        skip(piece.line);
+      } else {
+        nodes.push({ kind: "rule", prelude, within, line: piece.line, declarations: declarations(piece.line) });
+      }
+    }
+  }
+  list([]);
+  return { nodes, problems };
+}
+
+/** A selector list split at its own commas, not at those inside ( ), [ ] or a string. */
+function selectorsOf(prelude) {
+  const found = [];
+  let depth = 0;
+  let quote = null;
+  let start = 0;
+  for (let index = 0; index < prelude.length; index += 1) {
+    const char = prelude[index];
+    if (quote) {
+      if (char === "\\") index += 1;
+      else if (char === quote) quote = null;
+    } else if (char === '"' || char === "'") quote = char;
+    else if (char === "(" || char === "[") depth += 1;
+    else if (char === ")" || char === "]") depth -= 1;
+    else if (char === "," && depth === 0) {
+      found.push(prelude.slice(start, index).trim());
+      start = index + 1;
+    }
+  }
+  found.push(prelude.slice(start).trim());
+  return found;
+}
+
+/** What a value would load: the target of each url(), and each string inside an image-set() or src(). */
+function loads(value) {
+  const found = [...value.matchAll(/(?<![\w-])url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s)"']*))/gi)].map((match) => match[1] ?? match[2] ?? match[3]);
+  for (const call of value.matchAll(/(?<![\w-])(?:-webkit-)?(?:image-set|src)\(/gi)) {
+    let end = call.index + call[0].length;
+    for (let depth = 1; end < value.length && depth > 0; end += 1) depth += value[end] === "(" ? 1 : value[end] === ")" ? -1 : 0;
+    for (const string of value.slice(call.index + call[0].length, end).matchAll(/"([^"]*)"|'([^']*)'/g)) found.push(string[1] ?? string[2]);
+  }
+  return found;
+}
+
+/** The size in bytes of what a data: URL holds. */
+function dataBytes(reference) {
+  const comma = reference.indexOf(",");
+  const payload = reference.slice(comma + 1);
+  if (/;base64$/i.test(reference.slice(0, Math.max(comma, 0)))) return Buffer.from(payload, "base64").length;
+  try {
+    return Buffer.byteLength(decodeURIComponent(payload));
+  } catch {
+    return Buffer.byteLength(payload);
+  }
+}
+
+/** The families a font shorthand names (what follows its size and line height), or null when it names none. */
+const fontFamilyOf = (value) => /(?:^|\s)(?:\d*\.?\d+(?:px|pt|pc|em|rem|ex|ch|%|vw|vh|vmin|vmax|q|mm|cm|in)|(?:xx?-)?(?:small|large)|medium|smaller|larger)(?:\s*\/\s*\S+)?\s+(.+)$/i.exec(value)?.[1] ?? null;
+
+/** The first fixed colour a value names (#hex, a colour function or a colour's name), or null. */
+function colourLiteral(value) {
+  const bare = value.replace(/"[^"]*"|'[^']*'/g, " ").replace(/(?<![\w-])url\([^)]*\)/gi, " ");
+  return /#[0-9a-f]{3,8}(?![\w-])/i.exec(bare)?.[0]
+    ?? /(?<![\w-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(/i.exec(bare)?.[0]
+    ?? bare.match(/(?<![\w-])[a-z]+(?![\w(-])/gi)?.find((word) => NAMED_COLOURS.has(word.toLowerCase()))
+    ?? null;
+}
+
+const channel = (value) => (value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+/** WCAG's relative luminance of a #rrggbb colour. */
+const luminance = (hex) => {
+  const [red, green, blue] = [1, 3, 5].map((at) => channel(parseInt(hex.slice(at, at + 2), 16) / 255));
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+};
+/** WCAG's contrast ratio between two #rrggbb colours. */
+const contrast = (one, other) => {
+  const [light, dark] = [luminance(one), luminance(other)].sort((a, b) => b - a);
+  return (light + 0.05) / (dark + 0.05);
+};
+
+/** The twelve colour tokens a rule sets, each as #rrggbb, and what is wrong with them and with its color-scheme. */
+function skinColours(rule, scheme, what) {
+  const problems = [];
+  const colours = {};
+  const own = new Map(rule.declarations.map(({ name, value }) => [name, value]));
+  const set = own.get("color-scheme");
+  if (set !== scheme) problems.push(`${what} sets color-scheme to ${set === undefined ? "nothing" : json(set)}, but src/skins.js says the skin is ${scheme}`);
+  for (const name of SKIN_COLOURS) {
+    const value = own.get(`--${name}`);
+    if (value === undefined) problems.push(`${what} does not set --${name}`);
+    else if (!/^#[0-9a-f]{6}$/i.test(value)) problems.push(`${what} sets --${name} to ${json(value)}, not to one colour written #rrggbb`);
+    else colours[name] = value.toLowerCase();
+  }
+  return { problems, colours };
+}
+
+/** What is wrong with the list in src/skins.js. */
+function skinListProblems() {
+  if (!Array.isArray(pageSkins) || pageSkins.length === 0) return ["src/skins.js lists no skins"];
+  const problems = [];
+  for (const [index, skin] of pageSkins.entries()) {
+    const at = `src/skins.js, skin ${index + 1} (${json(skin?.id)})`;
+    if (typeof skin?.id !== "string" || !/^[a-z]+$/.test(skin.id)) problems.push(`${at}: the id is not lowercase letters only`);
+    for (const field of ["name", "blurb"]) if (typeof skin?.[field] !== "string" || skin[field].trim() === "") problems.push(`${at}: the ${field} is empty`);
+    if (skin?.scheme !== "light" && skin?.scheme !== "dark") problems.push(`${at}: the scheme is ${json(skin?.scheme)}, not "light" or "dark"`);
+  }
+  for (const field of ["id", "name", "blurb"]) {
+    const values = pageSkins.map((skin) => skin?.[field]);
+    const twice = [...new Set(values.filter((value, index) => values.indexOf(value) !== index))];
+    if (twice.length > 0) problems.push(`src/skins.js gives more than one skin the ${field} ${twice.map(json).join(", ")}`);
+  }
+  const ids = pageSkins.map((skin) => skin?.id);
+  if (!ids.includes(DEFAULT_SKIN)) problems.push(`DEFAULT_SKIN is ${json(DEFAULT_SKIN)}, which src/skins.js does not list`);
+  if (!ids.includes(ROOT_SKIN)) problems.push(`ROOT_SKIN is ${json(ROOT_SKIN)}, which src/skins.js does not list`);
+  return problems;
+}
+
+/** What is wrong with one skin's file, and the colours its first rule gives. */
+function skinFileProblems(skin, text) {
+  const head = `html[data-skin="${skin.id}"]`;
+  const { nodes, problems } = readCss(text);
+  // The page's stylesheet is the raw text of a <style> element, which the first </style anywhere ends, comments too.
+  if (/<\/style/i.test(text)) problems.push("it holds </style, which would end the page's <style> element there, and the page's look with it");
+  // The skin's own block, which comes first: the colours are read from it even where something stands before it.
+  const first = nodes[0];
+  const own = nodes.find((node) => node.kind === "rule" && node.within.length === 0 && node.prelude === head);
+  if (own === undefined || own !== first) {
+    problems.push(`its first rule must be ${head} { ... }, not ${first ? `${first.prelude}${first.within.length > 0 ? ` inside ${first.within.join(" and ")}` : ""}` : "nothing"}`);
+  }
+  let colours = {};
+  if (own !== undefined) {
+    const found = skinColours(own, skin.scheme, own === first ? "its first rule" : `its ${head} rule`);
+    problems.push(...found.problems);
+    colours = found.colours;
+  }
+  for (const node of nodes) {
+    const where = `line ${node.line}`;
+    if (node.kind === "statement") {
+      problems.push(/^@import\b/i.test(node.prelude) ? `${where}: @import loads a stylesheet from elsewhere` : `${where}: ${node.prelude} is not a rule; a skin holds rules only, inside @media and @supports at most`);
+      continue;
+    }
+    if (node.kind === "at-rule") {
+      problems.push(`${where}: ${node.prelude.split(/[\s({]/)[0]} is not allowed; a skin holds rules only, inside @media and @supports at most`);
+      continue;
+    }
+    if (node.kind !== "rule") continue;
+    const selectors = selectorsOf(node.prelude);
+    const strays = selectors.filter((selector) => !selector.startsWith(head));
+    if (strays.length > 0) problems.push(`${where}: the selector ${strays.join(", ")}${node.within.length > 0 ? ` (inside ${node.within.join(" and ")})` : ""} does not start with ${head}, so it reaches past this skin`);
+    const hud = selectors.some((selector) => HUD_SELECTOR.test(selector));
+    const colourClass = selectors.some((selector) => HUD_COLOUR_CLASS.test(selector));
+    const ownPart = selectors.every((selector) => PSEUDO_ELEMENT.test(selector));
+    for (const { name, value, line } of node.declarations) {
+      const at = `line ${line}`;
+      const property = name.startsWith("--") ? name : name.toLowerCase();
+      if (property.startsWith("--t-")) problems.push(`${at}: it sets ${property}, one of the terminal's colours, which belong to the HUD`);
+      if (property === "--mono") problems.push(`${at}: it sets --mono, the font the HUD is drawn in, column by column`);
+      if (node !== own && property.startsWith("--") && SKIN_COLOURS.includes(property.slice(2))) {
+        problems.push(`${at}: it sets ${property} again, outside the skin's first rule; each colour token is one colour, set once, so that what the checks measure is what the page shows`);
+      }
+      if (/!\s*important/i.test(value)) problems.push(`${at}: ${property} is !important`);
+      if (colourClass) problems.push(`${at}: it sets ${property} for ${node.prelude}; the .c-* classes colour the HUD's text, and no skin touches them`);
+      else if (hud && HUD_PROPERTY.test(property)) problems.push(`${at}: it sets ${property} for ${node.prelude}, which is the HUD's own; a skin may give the terminal an edge, a radius or a shadow, never its colours or its type`);
+      if (PLACE_PROPERTY.test(property) && !ownPart) problems.push(`${at}: it sets ${property} for ${node.prelude}; a skin changes how the page looks, not where its parts are or whether they show`);
+      if (property === "--bw" && !(/^(?:0|\d*\.?\d+px)$/.test(value) && parseFloat(value) <= 3)) problems.push(`${at}: --bw is ${json(value)}; borders go up to 3px, in px`);
+      if ((property === "--shadow-card" || property === "--shadow-btn") && (value === "" || /^none$/i.test(value) || CSS_WIDE.test(value))) {
+        problems.push(`${at}: ${property} is ${json(value)}; it sits inside lists of shadows, so it must always be a shadow`);
+      }
+      if ((property === "animation" || property.startsWith("animation-")) && !/^(?:none|0s?)$/i.test(value) && !CSS_WIDE.test(value)) problems.push(`${at}: it sets ${property}; nothing on the page moves by itself`);
+      if (/^transition(?:-duration|-delay)?$/.test(property)) {
+        const slow = [...value.matchAll(/(\d*\.?\d+)(ms|s)(?![\w-])/gi)].map((match) => Number(match[1]) * (match[2].toLowerCase() === "s" ? 1000 : 1)).filter((ms) => ms > 150);
+        if (slow.length > 0) problems.push(`${at}: ${property} takes ${slow.map((ms) => `${ms}ms`).join(", ")}; a transition takes 150ms at most`);
+      }
+      const family = property === "font-family" || FONT_TOKENS.includes(property) ? value : property === "font" ? fontFamilyOf(value) : null;
+      if (family !== null && !family.includes("var(") && !CSS_WIDE.test(family)) {
+        if (!GENERIC_FAMILY.test(family)) problems.push(`${at}: the fonts ${json(family)} do not end in a generic family (serif, sans-serif, monospace and the like)`);
+        if (!CHINESE_FONT.test(family)) problems.push(`${at}: the fonts ${json(family)} name no font that carries Chinese (PingFang SC, Microsoft YaHei, Songti SC, SimSun, Noto Sans CJK SC and the like)`);
+      }
+      for (const target of loads(value).map((reference) => reference.trim())) {
+        if (!/^data:image\//i.test(target)) problems.push(`${at}: ${property} loads ${json(clip(target, 80))}; a skin loads nothing but a small data: image`);
+        else if (dataBytes(target) >= 1024) problems.push(`${at}: ${property} holds a data: image of ${dataBytes(target)} bytes; a skin's images stay under 1 KB`);
+      }
+    }
+  }
+  return { problems, colours };
+}
+
+/** What is wrong with the default look, src/builder.css, and the colours its :root block gives. */
+function defaultLookProblems(text, skin) {
+  const { nodes, problems } = readCss(text);
+  if (/<\/style/i.test(text)) problems.push("it holds </style, which would end the page's <style> element there");
+  const roots = nodes.filter((node) => node.kind === "rule" && node.prelude === ":root");
+  if (roots.length !== 1) problems.push(`it has ${roots.length} :root blocks; the default look is exactly one`);
+  const root = roots[0];
+  let colours = {};
+  if (root) {
+    if (root.within.length > 0) problems.push(`its :root block sits inside ${root.within.join(" and ")}`);
+    const found = skinColours(root, skin.scheme, "its :root block");
+    problems.push(...found.problems);
+    colours = found.colours;
+  }
+  // The terminal's own colours are the HUD's, the same in every skin; everything else takes its colours from tokens.
+  const terminal = new Set(['body[data-term="dark"]', 'body[data-term="light"]']);
+  for (const node of nodes) {
+    if (node.kind !== "rule" || node === root) continue;
+    for (const { name, value, line } of node.declarations) {
+      if (name.startsWith("--") && SKIN_COLOURS.includes(name.slice(2))) problems.push(`line ${line}: ${node.prelude} sets ${name} again; the colour tokens are set in :root alone, so that each skin's colours hold everywhere`);
+      if (terminal.has(node.prelude)) continue;
+      const literal = colourLiteral(value);
+      if (literal !== null) problems.push(`line ${line}: ${node.prelude} gives ${name} the fixed colour ${literal}, which no skin can change; take a token from :root instead`);
+    }
+  }
+  return { problems, colours };
+}
+
+/** Where the colours of a skin fall short of the contrast the checks hold every skin to. */
+function contrastProblems(colours, scheme) {
+  const problems = [];
+  for (const [text, ground, least] of SKIN_CONTRAST) {
+    if (colours[text] === undefined || colours[ground] === undefined) continue;
+    const ratio = contrast(colours[text], colours[ground]);
+    if (ratio < least) problems.push(`--${text} ${colours[text]} on --${ground} ${colours[ground]} has a contrast of ${ratio.toFixed(2)}, below ${least}`);
+  }
+  if (colours.paper !== undefined) {
+    const light = luminance(colours.paper);
+    if (scheme === "light" && light < 0.4) problems.push(`it is a light skin, but --paper ${colours.paper} has a luminance of ${light.toFixed(3)}, below 0.4`);
+    if (scheme === "dark" && light > 0.15) problems.push(`it is a dark skin, but --paper ${colours.paper} has a luminance of ${light.toFixed(3)}, above 0.15`);
+  }
+  return problems;
+}
+
+/** The hosted page, built into a temporary folder the way the daily update builds it: { html } or { error }. */
+function buildPage() {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "claude-hud-builder-skins-"));
+  try {
+    const out = path.join(folder, "index.html");
+    const result = spawnSync(process.execPath, [path.join(HERE, "..", "build.mjs"), "--hosted", "--plugin", pluginDir, "--out", out], { encoding: "utf8" });
+    if (result.status !== 0) {
+      const said = `${result.stderr ?? ""}\n${result.stdout ?? ""}`.split("\n").filter((line) => line.trim() && !/ExperimentalWarning|--trace-warnings/.test(line)).join(" ");
+      return { error: `node build.mjs --hosted failed (${result.signal ?? `exit ${result.status}`}): ${said.slice(0, 1500)}` };
+    }
+    return { html: fs.readFileSync(out, "utf8") };
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Runs the page's script that picks the skin before the page is drawn, as a browser would on a first visit, with an
+ * address, a skin saved with the view (in the storage entry src/app.js saves it in) or neither, and storage that
+ * cannot be read; says where it picks another skin than the rule (?skin=, else the saved one, else the default).
+ */
+function pickerProblems(script, storeKey) {
+  const problems = [];
+  const ids = pageSkins.map((skin) => skin.id);
+  const [one, two] = ids.filter((id) => id !== DEFAULT_SKIN);
+  const saved = (skin, key = storeKey) => ({ [key]: JSON.stringify({ state: null, view: { scenario: SCENARIOS[0].id, skin } }) });
+  const cases = [
+    ["a first visit", "", {}, DEFAULT_SKIN],
+    ...ids.map((id) => [`?skin=${id}`, `?skin=${id}`, {}, id]),
+    ["an unknown ?skin=", "?skin=nosuchskin", {}, DEFAULT_SKIN],
+    ["an unknown skin saved", "", saved("nosuchskin"), DEFAULT_SKIN],
+    ["no skin saved with the view", "", { [storeKey]: JSON.stringify({ state: null, view: { scenario: SCENARIOS[0].id } }) }, DEFAULT_SKIN],
+    ["saved text that is not JSON", "", { [storeKey]: "{\"view\": " }, DEFAULT_SKIN],
+    ["saved JSON of another shape", "", { [storeKey]: "{\"state\": 42, \"view\": [\"x\"]}" }, DEFAULT_SKIN],
+    ["storage that refuses to be read", "", "refuses", DEFAULT_SKIN],
+    ["no storage at all", "", "none", DEFAULT_SKIN]
+  ];
+  if (one !== undefined) {
+    cases.push(
+      [`?now=1&skin=${one}`, `?now=1&skin=${one}`, {}, one],
+      [`${one} saved`, "", saved(one), one],
+      [`an unknown ?skin= with ${one} saved`, "?skin=nosuchskin", saved(one), one],
+      [`${one} saved in another storage entry`, "", saved(one, `${storeKey}-not`), DEFAULT_SKIN],
+      [`?skin=${one} with storage that refuses to be read`, `?skin=${one}`, "refuses", one],
+      [`?skin=${one} with no storage at all`, `?skin=${one}`, "none", one]
+    );
+  }
+  if (two !== undefined) cases.push([`?skin=${two} with ${one} saved`, `?skin=${two}`, saved(one), two]);
+  for (const [label, search, storage, want] of cases) {
+    const dataset = {};
+    const context = { URLSearchParams, location: { search }, document: { documentElement: { dataset } } };
+    // A browser can refuse storage to a page (some do to local files), or a page can have none.
+    if (storage === "refuses") context.localStorage = { getItem: () => { throw new Error("The operation is insecure."); } };
+    else if (storage !== "none") context.localStorage = { getItem: (key) => (Object.hasOwn(storage, key) ? storage[key] : null) };
+    try {
+      vm.runInNewContext(script, context, { timeout: 2000 });
+    } catch (error) {
+      // Errors from inside the script belong to its own realm, so they are read by their fields.
+      problems.push(`the script that picks the skin throws on ${label}: ${error?.name ?? "Error"}: ${error?.message ?? error}`);
+      continue;
+    }
+    if (dataset.skin !== want) problems.push(`the script that picks the skin puts ${json(dataset.skin)} on the page on ${label}, not ${want}`);
+  }
+  return problems;
+}
+
+/** What is wrong with the skins in the built page: its root element, the list, the stylesheet and the script in <head>. */
+function builtPageProblems(html, builderText, sheets, storeKey) {
+  const problems = [];
+  const ids = pageSkins.map((skin) => skin.id);
+  const root = /<html\b[^>]*>/i.exec(html)?.[0] ?? null;
+  if (!root?.includes(` data-skin="${DEFAULT_SKIN}"`)) problems.push(`the page's root element is ${json(root)}, without data-skin="${DEFAULT_SKIN}", the look it is built in`);
+  const header = /<header class="top">([\s\S]*?)<\/header>/.exec(html)?.[1] ?? null;
+  const select = /<select id="skin">([\s\S]*?)<\/select>/.exec(html);
+  if (!select) problems.push('the page has no <select id="skin"> to pick a skin from');
+  else {
+    if (header === null || !header.includes(select[0])) problems.push("the list of skins (#skin) is not in the page's header");
+    const options = [...select[1].matchAll(/<option value="([^"]*)">([^<]*)<\/option>/g)].map((match) => [match[1], match[2]]);
+    const listed = pageSkins.map((skin) => [skin.id, escapeHtml(skin.name)]);
+    if (!same(options, listed)) problems.push(`#skin offers ${json(options)}, not the skins of src/skins.js in their order, ${json(listed)}`);
+  }
+  const styles = [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((match) => match[1]);
+  if (styles.length !== 1) problems.push(`the page has ${styles.length} <style> elements, not the one that holds its whole look`);
+  const sheet = styles[0] ?? "";
+  let from = 0;
+  const builderAt = sheet.indexOf(builderText);
+  if (builderAt < 0) problems.push("the page's stylesheet does not hold src/builder.css as it is");
+  else from = builderAt + builderText.length;
+  for (const { id, text } of sheets) {
+    const at = sheet.indexOf(text, from);
+    if (at < 0) problems.push(`the page's stylesheet does not hold src/skins/${id}.css as it is, after src/builder.css and the skins listed before it`);
+    else from = at + text.length;
+  }
+  for (const problem of readCss(sheet).problems) problems.push(`the page's stylesheet as a whole: ${problem}`);
+  // The script that picks the skin runs in <head>, before anything of the page is drawn.
+  const head = html.slice(0, Math.max(0, html.search(/<body\b/i)));
+  const script = /<script id="skin-pick">([\s\S]*?)<\/script>/.exec(head)?.[1];
+  if (script === undefined) {
+    problems.push('the page\'s <head> has no <script id="skin-pick">, which picks the skin before the page is first drawn');
+    return problems;
+  }
+  let known = null;
+  try {
+    known = JSON.parse(/\bconst skins = (\[[^\]]*\]);/.exec(script)?.[1] ?? "null");
+  } catch {
+    // Reported just below.
+  }
+  if (!same(known, ids)) problems.push(`the script that picks the skin knows the skins ${json(known)}, not those of src/skins.js, ${json(ids)}${known === null ? " (it holds no const skins = [...]; update this test if the script changed its shape)" : ""}`);
+  problems.push(...pickerProblems(script, storeKey));
+  return problems;
+}
+
+/** Invariant 10: the list, every skin's file (the default's in src/builder.css), their contrast, and the built page. */
+function checkSkins() {
+  const report = (problem) => fail(INV.skins, problem);
+  for (const problem of skinListProblems()) report(problem);
+  const list = Array.isArray(pageSkins) ? pageSkins.filter((skin) => typeof skin?.id === "string") : [];
+  // One file for every skin but the one src/builder.css draws by itself, and nothing else a skin could be taken for. Hidden files (.DS_Store, an
+  // editor's swap file) are never read, so they are left out.
+  const wanted = list.filter((skin) => skin.id !== ROOT_SKIN).map((skin) => `${skin.id}.css`);
+  const present = fs.existsSync(path.join(SRC, "skins")) ? fs.readdirSync(path.join(SRC, "skins")).filter((name) => !name.startsWith(".")) : [];
+  for (const name of present.filter((entry) => !wanted.includes(entry))) {
+    report(`src/skins/${name} is no skin that src/skins.js lists${name === `${ROOT_SKIN}.css` ? ` (${ROOT_SKIN} is the :root block of src/builder.css)` : ""}`);
+  }
+  const builderText = fs.readFileSync(path.join(SRC, "builder.css"), "utf8");
+  const sheets = [];
+  for (const skin of list) {
+    if (skin.id === ROOT_SKIN) {
+      const { problems, colours } = defaultLookProblems(builderText, skin);
+      for (const problem of problems) report(`src/builder.css (the skin ${skin.id}): ${problem}`);
+      for (const problem of contrastProblems(colours, skin.scheme)) report(`src/builder.css (the skin ${skin.id}): ${problem}`);
+      continue;
+    }
+    const file = path.join(SRC, "skins", `${skin.id}.css`);
+    if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) {
+      report(`src/skins.js lists the skin ${skin.id}, but there is no src/skins/${skin.id}.css`);
+      continue;
+    }
+    const text = fs.readFileSync(file, "utf8");
+    sheets.push({ id: skin.id, text });
+    const { problems, colours } = skinFileProblems(skin, text);
+    for (const problem of problems) report(`src/skins/${skin.id}.css: ${problem}`);
+    for (const problem of contrastProblems(colours, skin.scheme)) report(`src/skins/${skin.id}.css: ${problem}`);
+  }
+  // The page as the build makes it.
+  const store = /^const STORE = ("[^"\\\n]+");/m.exec(fs.readFileSync(path.join(SRC, "app.js"), "utf8"))?.[1];
+  if (!store) {
+    report('src/app.js declares no const STORE = "<name>", the storage entry the view (and the skin picked) is saved in; update this test if that changed');
+    return;
+  }
+  const built = buildPage();
+  if (built.error) {
+    report(`the built page could not be checked: ${built.error}`);
+    return;
+  }
+  for (const problem of builtPageProblems(built.html, builderText, sheets, JSON.parse(store))) report(problem);
+}
+
 // ---------- the bases ----------
 
 const schema = schemaFrom(config, schemaModule);
@@ -1028,7 +1585,7 @@ const version = (() => {
   return "unknown";
 })();
 console.log(`claude-hud ${version} at ${pluginDir}`);
-console.log(`keys ${allKeys.length}, tags ${catalog.tags.length}, elements ${catalog.blocks.length}, first-line pieces ${catalog.segments.length}, styles ${catalog.styles?.length}, catalog notes (soft drift) ${catalog.notes.length}`);
+console.log(`keys ${allKeys.length}, tags ${catalog.tags.length}, elements ${catalog.blocks.length}, first-line pieces ${catalog.segments.length}, styles ${catalog.styles?.length}, catalog notes (soft drift) ${catalog.notes.length}, page skins ${Array.isArray(pageSkins) ? pageSkins.length : "none"}`);
 console.log(`random walk seed ${seed} (HUD_TEST_SEED=${seed} replays it)`);
 console.log(`bases: ${contexts.map((ctx) => ctx.name).join(", ")}`);
 
@@ -1343,6 +1900,10 @@ synthetic();
 for (const problem of styleProblems(catalog, schema)) fail(INV.styles, problem);
 checkCleaning(contexts[0]);
 for (const [index, ctx] of contexts.entries()) checkStyles(ctx, mulberry32(seed + 7919 * (index + 1)), index === 0);
+
+// ---------- 10. the page's skins ----------
+
+checkSkins();
 
 // ---------- the verdict ----------
 

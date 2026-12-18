@@ -1,0 +1,93 @@
+/* 奶油: warm cream, ivory cards, round corners, soft warm shadows instead of hard lines, rounded type where the
+   visitor's system has it (Safari's rounded system face; 圆体 or 幼圆 where installed). */
+html[data-skin="cream"] {
+  color-scheme: light;
+  --paper: #f7efe4;
+  --sheet: #fffbf5;
+  --field: #fffdf9;
+  --ink: #3d2b22;
+  --on-ink: #fff8ef;
+  --slate: #76614f;
+  --line: #e6d5c0;
+  --marker: #f7906c;
+  --marker-ink: #461c0e;
+  --warn: #b3261e;
+  --tray: #4a3428;
+  --on-tray: #fff4e6;
+  --page-bg: var(--paper);
+  --sheet-bg: var(--sheet);
+  --stage-bg: var(--paper);
+  --hover: #f3e6d6;
+  --focus: #8b4f30;
+  --marker-wash: rgba(247, 144, 108, 0.16);
+  --term-edge: rgba(90, 55, 30, 0.14);
+  --tray-soft: rgba(255, 244, 230, 0.74);
+  --tray-line: rgba(255, 244, 230, 0.32);
+  --tray-rule: rgba(255, 244, 230, 0.14);
+  --tray-rule-soft: rgba(255, 244, 230, 0.09);
+  --body: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --head: ui-rounded, "SF Pro Rounded", "Yuanti SC", "Segoe UI", "YouYuan", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --head-weight: 600;
+  --bw: 1px;
+  --rule-w: 0px;
+  --r-xs: 7px;
+  --r-s: 12px;
+  --r-m: 16px;
+  --r-pill: 999px;
+  --shadow-card: 0 1px 2px rgba(120, 78, 40, 0.06), 0 8px 24px -8px rgba(120, 78, 40, 0.18);
+  --shadow-btn: 0 1px 2px rgba(120, 78, 40, 0.1);
+  accent-color: #e0714d;
+}
+
+/* Controls are soft white pills on the cream; what is pressed or turned on keeps its fill. */
+html[data-skin="cream"] .plain-btn,
+html[data-skin="cream"] .choice,
+html[data-skin="cream"] .seg button,
+html[data-skin="cream"] .stage select,
+html[data-skin="cream"] .skin-ctl select,
+html[data-skin="cream"] .tag,
+html[data-skin="cream"] .sw { background: var(--field); }
+html[data-skin="cream"] .seg button[aria-pressed="true"],
+html[data-skin="cream"] .choice[aria-pressed="true"] { background: var(--ink); }
+html[data-skin="cream"] .tag.on { background: var(--marker); }
+html[data-skin="cream"] .plain-btn,
+html[data-skin="cream"] .primary-btn,
+html[data-skin="cream"] .choice,
+html[data-skin="cream"] .tray button { border-radius: var(--r-pill); }
+html[data-skin="cream"] .seg button:first-child { border-radius: var(--r-pill) 0 0 var(--r-pill); }
+html[data-skin="cream"] .seg button:last-child { border-radius: 0 var(--r-pill) var(--r-pill) 0; }
+
+/* Pointing at the main button deepens it, instead of drawing a dark outline round it. */
+html[data-skin="cream"] .primary-btn:hover:not(:disabled) { border-color: #f27d55; background: #f27d55; }
+
+/* The colour in use gets the accent and a warm wash rather than a dark outline; a faint ring keeps the lightest
+   colour dots visible on white. */
+html[data-skin="cream"] .sw[aria-pressed="true"],
+html[data-skin="cream"] .sw-hex.on {
+  border-color: var(--marker);
+  box-shadow: inset 0 0 0 1px var(--marker);
+  background: #feeee6;
+}
+html[data-skin="cream"] .sw > i:first-child:not(.now) { box-shadow: 0 0 0 1px rgba(70, 40, 20, 0.16); }
+
+/* A card lifts a little under the pointer; the one in use keeps its ring. */
+html[data-skin="cream"] .style-card:hover:not([aria-pressed="true"]) {
+  border-color: #d9bb9f;
+  box-shadow: 0 2px 4px rgba(120, 78, 40, 0.06), 0 14px 30px -10px rgba(120, 78, 40, 0.24);
+}
+
+/* Panels are soft cards instead of ruled boxes, and the note is a warm wash. */
+html[data-skin="cream"] .right,
+html[data-skin="cream"] .import {
+  border: var(--bw) solid var(--line);
+  border-radius: var(--r-m);
+}
+html[data-skin="cream"] .hosted-note {
+  border-radius: var(--r-s);
+  background: #fdebdf;
+}
+
+/* The HUD sits on the page like a screen on a table. */
+html[data-skin="cream"] .stage .term { box-shadow: inset 0 0 0 1px var(--term-edge), 0 10px 22px -14px rgba(80, 50, 25, 0.34); }
+html[data-skin="cream"] .tag-x { opacity: 0.8; }
+html[data-skin="cream"] .tag-x:hover { opacity: 1; }

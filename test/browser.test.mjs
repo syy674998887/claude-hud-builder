@@ -8,9 +8,10 @@
 //   CHROME_PATH      the Chrome binary; empty counts as unset (test/chrome-driver.mjs says where else it looks)
 //   HUD_TEST_DRIVER  the absolute path of another driver with the same openPage(); default test/chrome-driver.mjs
 //   HUD_TEST_KEEP=1  keeps the temp folder with the built pages and says where it is
-// It builds four pages into a temp folder: one from test/fixture-config.json, the hosted one from the plugin's
-// defaults, a hosted one from a copy of the plugin that declares config keys the page has never heard of, and the
-// hosted one again, for a visitor's first look at its ready-made styles at a desktop and at a phone width.
+// It builds five pages into a temp folder: one from test/fixture-config.json, the hosted one from the plugin's
+// defaults, a hosted one from a copy of the plugin that declares config keys the page has never heard of, the hosted
+// one again, for a visitor's first look at its ready-made styles at a desktop and at a phone width, and once more for
+// the page's own looks (页面风格), each picked from the list at both widths.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -22,6 +23,7 @@ import { stripAnsi } from "../src/ansi.js";
 import { buildCatalog, holds, schemaFrom } from "../src/catalog.js";
 import { createModel, getPath, setPath } from "../src/model.js";
 import { CARD_COLUMNS, makeDemo, renderHud, SCENARIOS } from "../src/sim.js";
+import { DEFAULT_SKIN, ROOT_SKIN, skins as pageSkins } from "../src/skins.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.dirname(HERE);
@@ -66,7 +68,8 @@ const INV = {
   reload: "9 reload restores",
   dnd: "10 drag and drop",
   view: "11 width and scenarios",
-  styles: "12 styles, the copy step and the folded editor"
+  styles: "12 styles, the copy step and the folded editor",
+  skins: "13 page skins"
 };
 const failures = new Map();
 const checks = new Map();
@@ -555,7 +558,104 @@ const HELPERS = String.raw`(() => {
     }
     return found;
   }
-  window.__bt = { $, $$, seen, isHidden, rendered, name, controls, find, describe, keysIn, set, palette, remover, click, until, block, piece, drag, copied, interceptClipboard, snap, layoutSwitch, layout, savedTune };
+  // The page's own look (页面风格), as the browser draws it: the skin on <html> and in the list, the colour tokens in
+  // effect, the HUD's computed styles (which no skin may change), the sticky HUD's height and background, and the
+  // page's background behind its first words.
+  // (The words the page writes into an empty preview, .stage-empty, are the page's own and take its font.)
+  function hudStyles(start, sizes) {
+    if (!start) return null;
+    return [start, ...start.querySelectorAll("*")].filter((element) => !element.classList.contains("stage-empty")).map((element) => {
+      const style = getComputedStyle(element);
+      return [name(element), style.color, style.backgroundColor, style.backgroundImage, style.opacity, style.fontFamily, sizes ? style.fontSize : "", style.fontWeight, style.fontStyle, style.letterSpacing, style.wordSpacing, style.textTransform, style.textShadow, style.webkitTextFillColor];
+    });
+  }
+  // A text's colour and the first background colour drawn under it, its own or an ancestor's: a title on a bar of
+  // its own colour is measured against that bar, not against the page behind the bar.
+  function textOn(selector) {
+    const element = $(selector);
+    if (!element) return null;
+    let node = element;
+    while (node.parentElement && getComputedStyle(node).backgroundColor === "rgba(0, 0, 0, 0)") node = node.parentElement;
+    const style = getComputedStyle(node);
+    return { colour: getComputedStyle(element).color, ground: style.backgroundColor, image: style.backgroundImage, from: name(node) };
+  }
+  // What reaches the HUD from the boxes it sits in without being one of its own styles: a filter, a blend or an
+  // opacity on any of them would recolour it.
+  function hudAround(start) {
+    const found = [];
+    for (let node = start ? start.parentElement : null; node; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      found.push([node.tagName.toLowerCase() + (node.id ? "#" + node.id : ""), style.filter, style.mixBlendMode, style.opacity]);
+    }
+    return found;
+  }
+  function skinFacts(colours) {
+    const page = document.documentElement;
+    const style = getComputedStyle(page);
+    const select = $("#skin");
+    const stage = $("#stage");
+    const stageStyle = stage ? getComputedStyle(stage) : null;
+    const b = builder();
+    return {
+      skin: page.dataset.skin ?? null,
+      select: select ? select.value : null,
+      options: select ? [...select.options].map((option) => [option.value, option.textContent]) : null,
+      said: typeof b.skin === "function" ? b.skin() : null,
+      skins: typeof b.skins === "function" ? b.skins() : null,
+      colours: Object.fromEntries(colours.map((token) => [token, style.getPropertyValue("--" + token).trim().toLowerCase()])),
+      preview: hudStyles($("#preview"), true),
+      picture: hudStyles($("#styles-body .style-term"), false),
+      around: hudAround($("#preview")),
+      stageH: style.getPropertyValue("--stage-h").trim(),
+      stageHeight: stage ? stage.offsetHeight : null,
+      stageBack: stageStyle ? { color: stageStyle.backgroundColor, image: stageStyle.backgroundImage, blur: stageStyle.backdropFilter || stageStyle.webkitBackdropFilter || "none" } : null,
+      words: { title: textOn(".top h1"), lede: textOn(".lede") },
+      layout: layout()
+    };
+  }
+  // Whether a click lands on each control where it is drawn: the control is scrolled into view (the page's scroll
+  // padding keeps it clear of the sticky HUD and the tray), and the page is asked what it shows at its middle.
+  function hits(selectors) {
+    return selectors.map((selector) => {
+      const element = $(selector);
+      if (!element) return { selector, missing: true, ok: false, hit: null };
+      element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+      const box = element.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      const y = box.top + box.height / 2;
+      const hit = document.elementFromPoint(x, y);
+      return { selector, missing: false, ok: hit !== null && element.contains(hit), hit: name(hit), x: Math.round(x), y: Math.round(y), size: Math.round(box.width) + "×" + Math.round(box.height) };
+    });
+  }
+  // Every saved entry that holds a view, as the page saved it.
+  function savedViews() {
+    const found = [];
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index);
+      let saved;
+      try {
+        saved = JSON.parse(localStorage.getItem(key));
+      } catch {
+        continue;
+      }
+      if (saved && typeof saved === "object" && saved.view && typeof saved.view === "object" && !Array.isArray(saved.view)) found.push({ key, state: saved.state ?? null, view: saved.view });
+    }
+    return found;
+  }
+  // Saves the given skin with every saved view, as another build of the page might have saved it.
+  function plantSkin(skin) {
+    const planted = [];
+    for (const { key } of savedViews()) {
+      const saved = JSON.parse(localStorage.getItem(key));
+      saved.view.skin = skin;
+      localStorage.setItem(key, JSON.stringify(saved));
+      planted.push(key);
+    }
+    return planted;
+  }
+  // Two frames, so that what the page measures on its next frame is done; half a second at most.
+  const frames = () => Promise.race([new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))), new Promise((resolve) => setTimeout(resolve, 500))]);
+  window.__bt = { $, $$, seen, isHidden, rendered, name, controls, find, describe, keysIn, set, palette, remover, click, until, block, piece, drag, copied, interceptClipboard, snap, layoutSwitch, layout, savedTune, hudStyles, skinFacts, hits, savedViews, plantSkin, frames };
   interceptClipboard();
   return true;
 })()`;
@@ -2013,6 +2113,309 @@ async function styleChecks(session, file) {
   }
 }
 
+// ---------- 13: the page's skins ----------
+
+// A skin (页面风格, src/skins.js) restyles the page around the HUD and never the HUD. These are the checks a reading of
+// the files cannot make, which test/invariants.test.mjs leaves to a real browser.
+// The colour tokens of every skin, which its file sets (src/builder.css's :root for the default).
+const SKIN_COLOURS = ["paper", "sheet", "field", "ink", "on-ink", "slate", "line", "marker", "marker-ink", "warn", "tray", "on-tray"];
+// The controls a visitor must still be able to press in every skin: the copy step, a style card, the list of skins
+// itself and the folded editor's summary.
+const SKIN_CONTROLS = ["#copy-main", "#styles-body [data-style]", "#skin", "#tune > summary"];
+// What skinFacts gives of each element of the HUD, in its order.
+const HUD_STYLE = ["element", "color", "background-color", "background-image", "opacity", "font-family", "font-size", "font-weight", "font-style", "letter-spacing", "word-spacing", "text-transform", "text-shadow", "-webkit-text-fill-color"];
+// What the checks could not measure is said once, not failed.
+const skinNotes = new Set();
+const noteOnce = (text) => {
+  if (skinNotes.has(text)) return;
+  skinNotes.add(text);
+  console.log(`note: ${text}`);
+};
+
+/** The colour tokens each skin gives the page, as its file sets them in its first block over the default's :root. */
+function skinColours() {
+  const read = (relative) => fs.readFileSync(path.join(REPO, "src", relative), "utf8").replace(/\/\*[\s\S]*?\*\//g, " ");
+  const block = (text, head) => {
+    const escaped = head.replace(/[.*+?^$()|[\]\\{}]/g, "\\$&");
+    const found = new RegExp(escaped + "\\s*\\{([^}]*)\\}").exec(text);
+    return Object.fromEntries([...(found?.[1] ?? "").matchAll(/--([\w-]+)\s*:\s*([^;]+)/g)].map((match) => [match[1], match[2].trim().toLowerCase()]));
+  };
+  const root = block(read("builder.css"), ":root");
+  return new Map(pageSkins.map((skin) => {
+    const own = skin.id === ROOT_SKIN ? {} : block(read(path.join("skins", `${skin.id}.css`)), `html[data-skin="${skin.id}"]`);
+    return [skin.id, Object.fromEntries(SKIN_COLOURS.map((name) => [name, own[name] ?? root[name] ?? null]))];
+  }));
+}
+
+/** A computed colour as [red, green, blue, alpha] (0 to 255, and 0 to 1), or null for a form this test does not read. */
+function readColour(text) {
+  const legacy = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+)(%?))?\s*\)$/i.exec(text ?? "");
+  if (legacy) return [Number(legacy[1]), Number(legacy[2]), Number(legacy[3]), legacy[4] === undefined ? 1 : Number(legacy[4]) / (legacy[5] ? 100 : 1)];
+  const srgb = /^color\(srgb\s+([\d.e+-]+)\s+([\d.e+-]+)\s+([\d.e+-]+)(?:\s*\/\s*([\d.]+)(%?))?\s*\)$/i.exec(text ?? "");
+  if (srgb) return [...[srgb[1], srgb[2], srgb[3]].map((value) => Math.min(255, Math.max(0, Number(value) * 255))), srgb[4] === undefined ? 1 : Number(srgb[4]) / (srgb[5] ? 100 : 1)];
+  return null;
+}
+/** WCAG's relative luminance. */
+function relativeLuminance(rgb) {
+  const [red, green, blue] = rgb.map((value) => {
+    const share = value / 255;
+    return share <= 0.03928 ? share / 12.92 : ((share + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+}
+/** WCAG's contrast of text in `colour` (see-through as its alpha says) on the opaque `ground`. */
+function contrastOn(colour, ground) {
+  const drawn = colour.slice(0, 3).map((value, index) => value * colour[3] + ground[index] * (1 - colour[3]));
+  const [light, dark] = [relativeLuminance(drawn), relativeLuminance(ground.slice(0, 3))].sort((a, b) => b - a);
+  return (light + 0.05) / (dark + 0.05);
+}
+/**
+ * Whether the sticky HUD hides what scrolls under it: an opaque colour, a gradient of opaque colours only, or a blur
+ * (a skin that makes it see-through blurs what is behind it). null when this test cannot tell.
+ */
+function stageHides(back) {
+  if (back === null) return false;
+  if (back.blur && back.blur !== "none") return true;
+  const colour = readColour(back.color);
+  if (colour !== null && colour[3] >= 1) return true;
+  if (!back.image || back.image === "none") return colour === null ? null : false;
+  if (/url\(/i.test(back.image)) return null;
+  const stops = [...back.image.matchAll(/(?:rgba?|color|hsla?|hwb|lab|lch|oklab|oklch)\([^)]*\)|\btransparent\b/gi)].map((match) => (match[0].toLowerCase() === "transparent" ? [0, 0, 0, 0] : readColour(match[0])));
+  if (stops.length === 0 || stops.includes(null)) return null;
+  return stops.every((stop) => stop[3] >= 1);
+}
+/** Where two lists of computed styles (from skinFacts) first differ, or null. */
+function styleDifference(now, then) {
+  if (!Array.isArray(now) || !Array.isArray(then)) return `the element is ${now === null ? "missing" : "there"} now and ${then === null ? "missing" : "there"} in the default skin`;
+  if (now.length !== then.length) return `it has ${now.length} elements now and ${then.length} in the default skin`;
+  for (let index = 0; index < now.length; index += 1) {
+    for (let part = 0; part < HUD_STYLE.length; part += 1) {
+      if (now[index][part] !== then[index][part]) return `element ${index + 1} (${now[index][0]}): ${HUD_STYLE[part]} is ${J(now[index][part])}, in the default skin ${J(then[index][part])}`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Picks `id` from #skin as a visitor does (the list's input and change events), lets the page measure itself on its
+ * next frame, and reads what it shows: the saved views before and after, the skin's facts, whether the main controls
+ * take a click, and what #copy-main copies.
+ */
+const pickSkin = (id) => `const select = bt.$("#skin");
+  if (!select) throw new Error("#skin is missing");
+  if (![...select.options].some((option) => option.value === ${J(id)})) throw new Error("#skin offers no skin " + ${J(id)});
+  const before = bt.savedViews();
+  select.value = ${J(id)};
+  select.dispatchEvent(new Event("input", { bubbles: true }));
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  await bt.frames();
+  const facts = bt.skinFacts(${J(SKIN_COLOURS)});
+  const hits = bt.hits(${J(SKIN_CONTROLS)});
+  bt.copied.length = 0;
+  bt.interceptClipboard();
+  bt.click("#copy-main");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  return { before, after: bt.savedViews(), facts, hits, copied: bt.copied.slice(), exported: window.__builder.exportText(), search: location.search };`;
+const readSkin = () => `return { facts: bt.skinFacts(${J(SKIN_COLOURS)}), saved: bt.savedViews(), search: location.search };`;
+
+/** The skin in effect is `id`, on <html>, in the list and as the page itself says. */
+function showsCheck(at, facts, id) {
+  return check(INV.skins, facts.skin === id && facts.select === id && facts.said === id, () => `${at}: <html data-skin> says ${J(facts.skin)}, #skin shows ${J(facts.select)} and window.__builder.skin() says ${J(facts.said)}, not ${id}`);
+}
+
+/** A first visit: the default skin, and a list that offers every skin of src/skins.js in its order, by name. */
+function firstVisitCheck(at, facts) {
+  showsCheck(at, facts, DEFAULT_SKIN);
+  check(INV.skins, same(facts.skins, pageSkins.map((skin) => skin.id)), () => `${at}: window.__builder.skins() gives ${J(facts.skins)}, not the ids of src/skins.js, ${J(pageSkins.map((skin) => skin.id))}`);
+  check(INV.skins, same(facts.options, pageSkins.map((skin) => [skin.id, skin.name])), () => `${at}: #skin offers ${J(facts.options)}, not the skins of src/skins.js in their order, ${J(pageSkins.map((skin) => [skin.id, skin.name]))}`);
+}
+
+/** Everything that must hold once `id` is picked, against `reference`, the same pick of the default skin. */
+function skinCheck(at, id, value, reference, colours, { pictures }) {
+  const inv = INV.skins;
+  const { facts } = value;
+  showsCheck(at, facts, id);
+  // The skin's colours are in effect, exactly as its file writes them.
+  const expected = colours.get(id);
+  const off = SKIN_COLOURS.filter((token) => facts.colours[token] !== expected[token]);
+  check(inv, off.length === 0, () => `${at}: the colour tokens in effect are not the ones ${id === ROOT_SKIN ? "the :root block of src/builder.css" : `src/skins/${id}.css`} sets: ${off.map((token) => `--${token} is ${J(facts.colours[token])}, not ${J(expected[token])}`).join("; ")}`);
+  // The HUD is the terminal's, the same in every skin: how each of its elements is drawn, and what is copied.
+  const preview = styleDifference(facts.preview, reference.facts.preview);
+  check(inv, preview === null, () => `${at}: the preview (#preview) is drawn otherwise than in the default skin: ${preview}`);
+  const picture = styleDifference(facts.picture, reference.facts.picture);
+  check(inv, same(facts.around, reference.facts.around), () => `${at}: a box the HUD sits in filters, blends or fades it otherwise than in the default skin: ${J(facts.around)}, not ${J(reference.facts.around)}`);
+  check(inv, picture === null, () => `${at}: the first style card's picture is drawn otherwise than in the default skin: ${picture}`);
+  check(inv, same(value.copied, reference.copied) && value.exported === reference.exported, () => `${at}: #copy-main copies ${J(value.copied)}, but in the default skin ${J(reference.copied)}`);
+  // The page still fits its window, and the main controls take a click where they are drawn.
+  check(inv, facts.layout.scrollWidth <= facts.layout.clientWidth, () => `${at}: in a ${sizeOf(facts.layout)} window the page is ${facts.layout.scrollWidth} px wide (the window ${facts.layout.clientWidth} px), so it scrolls sideways`);
+  for (const hit of value.hits) {
+    check(inv, hit.ok, () => `${at}: ${hit.missing ? `${hit.selector} is missing` : `the middle of ${hit.selector} (${hit.size} px), at (${hit.x}, ${hit.y}) in the window, shows ${hit.hit ?? "nothing"}, so a click there misses it`}`);
+  }
+  // The sticky HUD: the height the stylesheet works from is the one this skin gives it, and it hides what scrolls under it.
+  check(inv, facts.stageHeight !== null && facts.stageH === `${facts.stageHeight}px`, () => `${at}: --stage-h is ${J(facts.stageH)}, but the sticky HUD (#stage) is ${facts.stageHeight} px tall`);
+  const hides = stageHides(facts.stageBack);
+  if (hides === null) noteOnce(`the skin ${id}: the sticky HUD's background (${J(facts.stageBack)}) is in a form this test cannot measure, so whether it hides what scrolls under it went unchecked`);
+  else check(inv, hides, () => `${at}: the sticky HUD's background, ${J(facts.stageBack)}, lets what scrolls under it show through, with no blur`);
+  // The title and the lede stay readable where that is cheap to tell: each against the first background colour drawn
+  // under it, when that is one opaque colour with no picture over it. A gradient, a picture or a see-through colour is
+  // skipped here; test/invariants.test.mjs holds the skin's colour tokens to their contrast.
+  for (const [what, word] of [["the title (.top h1)", facts.words.title], ["the lede (.lede)", facts.words.lede]]) {
+    const ground = readColour(word?.ground ?? null);
+    const colour = readColour(word?.colour ?? null);
+    if (!word || word.image !== "none" || ground === null || ground[3] < 1 || colour === null) {
+      noteOnce(`the skin ${id}: ${what} sits on ${J(word)}, which this test cannot measure, so its contrast went unmeasured here`);
+      continue;
+    }
+    const ratio = contrastOn(colour, ground);
+    check(inv, ratio >= 4.5, () => `${at}: ${what} in ${word.colour} on ${word.ground} (the background of ${word.from}) has a contrast of ${ratio.toFixed(2)}, below 4.5`);
+  }
+  // Every card's picture shows all its lines; at a desktop size every line fits its picture, as in the default skin.
+  for (const card of facts.layout.cards) {
+    const shot = card.picture;
+    if (!check(inv, shot !== null, () => `${at}: the card of ${card.id} has no picture`)) continue;
+    check(inv, shot.scrollHeight <= shot.clientHeight + 1, () => `${at}: the picture of ${card.id} needs ${shot.scrollHeight} px of height and has ${shot.clientHeight} px, so its last lines are cut off`);
+    if (pictures) check(inv, shot.widest <= shot.inner + 1, () => `${at}: the widest line of ${card.id}'s picture takes ${shot.widest.toFixed(1)} px, but the picture has ${shot.inner.toFixed(1)} px inside its padding (its text at ${shot.fontSize} px), so the line is cut off`);
+  }
+  // Picking a skin saves that skin with the view, and changes nothing else that is saved: not the HUD, not the view.
+  const others = (entries) => entries.map(({ key, state, view }) => ({ key, state, view: Object.fromEntries(Object.entries(view).filter(([field]) => field !== "skin")) }));
+  check(inv, value.after.length > 0 && value.after.every((entry) => entry.view.skin === id), () => `${at}: the saved views say the skin is ${J(value.after.map((entry) => entry.view.skin))}, not ${id}`);
+  check(inv, same(others(value.after), others(value.before)), () => `${at}: picking a skin changed more than the skin saved with the view: first difference at ${firstDifference(others(value.after), others(value.before))}`);
+}
+
+/**
+ * Every skin picked in turn, the default first and last, each checked against the default's own pick in this same
+ * window and state, so that a pass on the light terminal background is compared with the default on it.
+ */
+async function skinPass(session, label, colours, options) {
+  let reference = null;
+  for (const [index, id] of [DEFAULT_SKIN, ...pageSkins.map((skin) => skin.id).filter((entry) => entry !== DEFAULT_SKIN), DEFAULT_SKIN].entries()) {
+    const { value } = await step(session, `${label}: picking the skin ${id} from #skin`, pickSkin(id));
+    if (index === 0) {
+      reference = value;
+      if (!check(INV.skins, reference !== null, `${session.name}: ${label}: the default skin could not be picked, so no skin could be compared with it`)) return;
+      check(INV.skins, reference.copied.length === 1, () => `${session.name}: ${label}: in the default skin #copy-main copied ${J(reference.copied)}, so what each skin copies went unchecked`);
+    }
+    if (value) skinCheck(`${session.name}: ${label}: after picking the skin ${id}`, id, value, reference, colours, options);
+  }
+}
+
+/**
+ * Every skin at a desktop size, with the editor folded and then open over the light terminal background, and at a
+ * phone's width in a browser of its own; then, once, what a reload keeps, what ?skin=<id> in the address does, and
+ * what an unknown skin does, saved or in the address.
+ */
+async function skinChecks(session, file) {
+  const inv = INV.skins;
+  const colours = skinColours();
+  const others = pageSkins.map((skin) => skin.id).filter((id) => id !== DEFAULT_SKIN);
+  check(inv, others.length > 0, `${session.name}: src/skins.js lists no skin besides the default, so there is nothing to switch to`);
+
+  // ---- a first visit, in a browser that has never opened the page ----
+  const first = await step(session, "a first visit", readSkin());
+  if (first.value) firstVisitCheck(`${session.name}: on a first visit`, first.value.facts);
+  // A visitor who picked no skin has none saved, so they follow the default, also after it changes.
+  if (first.value) check(inv, first.value.saved.every((entry) => (entry.view.skin ?? null) === null), () => `${session.name}: a first visit saved the skin ${J(first.value.saved.map((entry) => entry.view.skin))} with the view, though the visitor picked none`);
+
+  // ---- a HUD with something to lose: a style picked, another scenario and another width ----
+  const style = (session.catalog.styles ?? []).find((entry) => !entry.plain);
+  if (style) await clickCard(session, style.id, `clicking the card of ${style.id}`);
+  let snap = (await step(session, "before picking skins")).snap;
+  const scenario = SCENARIOS.find((entry) => entry.id !== snap.scenario);
+  if (scenario) snap = (await step(session, `scenario ${scenario.id}`, `bt.$$("#scenarios [data-scenario]").find((element) => element.dataset.scenario === ${J(scenario.id)}).click();`)).snap;
+  const widths = await session.page.evaluate(`window.__bt.$$("#width option").map((option) => Number(option.value))`);
+  const width = widths.find((candidate) => candidate !== snap.width);
+  if (width !== undefined) await step(session, `width ${width}`, `const select = bt.$("#width"); select.value = ${J(String(width))}; select.dispatchEvent(new Event("change", { bubbles: true }));`);
+
+  // ---- every skin at a desktop size ----
+  await skinPass(session, "with the editor folded", colours, { pictures: true });
+  await openTune(session);
+  await step(session, "the light terminal background", `bt.$$("[data-theme]").find((element) => element.dataset.theme === "light").click();`);
+  await skinPass(session, "with the editor open, on the light terminal background", colours, { pictures: true });
+  await step(session, "folding the editor away", `bt.click("#tune > summary"); await bt.until(() => document.body.dataset.tune === "closed", "body[data-tune] to say closed");`);
+
+  // ---- once: what lasts, and what the address does ----
+  if (check(inv, others.length >= 2, `${session.name}: src/skins.js lists fewer than two skins besides the default, so a skin in the address over a saved one went unchecked`)) {
+    const [kept, asked] = others;
+    const third = others[2] ?? DEFAULT_SKIN;
+    const plain = `?now=${NOW}`;
+    const address = (query) => step(session, `the address ending in ${query}`, `history.replaceState(null, "", ${J(query)}); return location.search;`);
+    const savedSkins = (value) => value.saved.map((entry) => entry.view.skin);
+    const asks = (search) => new URLSearchParams(search).get("skin");
+    // The skin picked comes back after a reload.
+    await step(session, `picking the skin ${kept} before reloading`, pickSkin(kept));
+    await reloadSession(session);
+    let back = (await step(session, `reloading with the skin ${kept} picked`, readSkin())).value;
+    if (back) {
+      const at = `${session.name}: after reloading with the skin ${kept} picked`;
+      showsCheck(at, back.facts, kept);
+      check(inv, same(savedSkins(back), [kept]), () => `${at}: the saved views say the skin is ${J(savedSkins(back))}`);
+    }
+    // ?skin= shows its skin for the visit and leaves what is saved as it was.
+    await address(`${plain}&skin=${asked}`);
+    await reloadSession(session);
+    back = (await step(session, `reloading with ?skin=${asked} in the address`, readSkin())).value;
+    if (back) {
+      const at = `${session.name}: after reloading with ?skin=${asked} in the address and ${kept} saved`;
+      if (check(inv, asks(back.search) === asked, () => `${at}: the address after the reload ends in ${J(back.search)}, so the reload did not keep the ?skin= the test put there with history.replaceState; this test needs another way to open the page with it`)) {
+        showsCheck(at, back.facts, asked);
+        check(inv, same(savedSkins(back), [kept]), () => `${at}: the saved views say the skin is ${J(savedSkins(back))}, though only the address asked for ${asked}`);
+      }
+    }
+    // A skin picked from the list on such a visit is saved, and the address forgets its ?skin=, so a reload shows the pick.
+    const picked = (await step(session, `picking the skin ${third} with ?skin=${asked} in the address`, pickSkin(third))).value;
+    if (picked) {
+      const at = `${session.name}: after picking the skin ${third} with ?skin=${asked} in the address`;
+      showsCheck(at, picked.facts, third);
+      check(inv, same(picked.after.map((entry) => entry.view.skin), [third]), () => `${at}: the saved views say the skin is ${J(picked.after.map((entry) => entry.view.skin))}`);
+      check(inv, asks(picked.search) === null && new URLSearchParams(picked.search).get("now") === String(NOW), () => `${at}: the address ends in ${J(picked.search)}; it should have dropped ?skin= and kept ?now=${NOW}`);
+    }
+    await reloadSession(session);
+    back = (await step(session, `reloading after picking ${third} on a visit with ?skin=${asked}`, readSkin())).value;
+    if (back) showsCheck(`${session.name}: after reloading the page where ${third} was picked over ?skin=${asked}`, back.facts, third);
+    // An unknown ?skin= leaves the saved skin in effect.
+    await address(`${plain}&skin=nosuchskin`);
+    await reloadSession(session);
+    back = (await step(session, "reloading with an unknown ?skin= in the address", readSkin())).value;
+    if (back) {
+      const at = `${session.name}: after reloading with ?skin=nosuchskin in the address and ${third} saved`;
+      showsCheck(at, back.facts, third);
+      check(inv, same(savedSkins(back), [third]), () => `${at}: the saved views say the skin is ${J(savedSkins(back))}`);
+    }
+    // An unknown skin saved with the view (from another build, say) gives the default, with or without an unknown ?skin=.
+    for (const query of [plain, `${plain}&skin=nosuchskin`]) {
+      const planted = (await step(session, `saving an unknown skin with the view, the address ending in ${query}`, `const planted = bt.plantSkin("nosuchskin"); history.replaceState(null, "", ${J(query)}); return planted;`)).value;
+      check(inv, Array.isArray(planted) && planted.length > 0, () => `${session.name}: no saved view was found to save an unknown skin with, so an unknown saved skin went unchecked`);
+      await reloadSession(session);
+      back = (await step(session, `reloading with an unknown skin saved${query === plain ? "" : " and an unknown ?skin="}`, readSkin())).value;
+      if (back) showsCheck(`${session.name}: after reloading with an unknown skin saved${query === plain ? "" : " and ?skin=nosuchskin in the address"}`, back.facts, DEFAULT_SKIN);
+    }
+    await address(plain);
+  }
+
+  // ---- every skin in a phone's window, in a browser of its own ----
+  let phone = null;
+  try {
+    phone = await openSession(`${session.name} at ${PHONE.width}×${PHONE.height}`, file, session.node, PHONE);
+  } catch (error) {
+    fail(inv, `${session.name}: the page could not be opened at ${PHONE.width}×${PHONE.height}: ${error.message}`);
+  }
+  if (phone) {
+    phone.inv = inv;
+    try {
+      const small = await step(phone, "a first visit", readSkin());
+      if (small.value) firstVisitCheck(`${phone.name}: on a first visit`, small.value.facts);
+      await skinPass(phone, "with the editor folded", colours, { pictures: false });
+      await openTune(phone);
+      await skinPass(phone, "with the editor open", colours, { pictures: false });
+    } catch (error) {
+      fail(inv, `${phone.name}: stopped at "${lastStep}": ${readable(phone.file, String(error?.stack ?? error))}`);
+    } finally {
+      sessions.delete(phone);
+      await phone.page.close().catch((error) => fail(INV.setup, `${phone.name}: closing the browser failed: ${error.message}`));
+    }
+  }
+}
+
 // ---------- the run ----------
 
 const fixtureFile = path.join(HERE, "fixture-config.json");
@@ -2114,6 +2517,14 @@ if (doctored) {
       await group(session, INV.unsorted, () => newcomerChecks(session));
     });
 }
+
+// The hosted page once more, in a browser that has never opened it, for the page's own looks: every skin picked from
+// the list at a desktop and a phone width, with the editor folded and open; what a reload keeps; ?skin= in the address.
+const skinsFile = path.join(work, "skins", "index.html");
+await withPage("hosted page in every skin", ["--hosted", "--plugin", pluginDir, "--out", skinsFile], skinsFile, plugin, [INV.skins],
+  async (session) => {
+    await group(session, INV.skins, () => skinChecks(session, skinsFile));
+  }, { CLAUDE_CONFIG_DIR: builderDir });
 
 // Every option type the catalogs have must have been tried through its control somewhere above.
 const types = new Set();
