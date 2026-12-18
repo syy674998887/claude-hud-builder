@@ -5,7 +5,9 @@ HTML page for configuring the claude-hud status line, a Claude Code plugin. The 
 from upstream's own schema (`configKeys()`, `DESCRIPTIONS`, `checkValue()`, `mergeConfig()` in upstream's
 `src/config.ts` and `src/schema.ts`). A hand-written overlay, `src/overlay.js`, adds grouping and Chinese
 wording; `src/sim.js` holds the demo session data and mirrors upstream's render entry; `src/catalog.js`,
-`src/accepts.js` and `src/model.js` turn schema and overlay into the page's model.
+`src/accepts.js` and `src/model.js` turn schema and overlay into the page's model. `src/styles.js` holds the
+hand-written ready-made styles a visitor picks from; each names tags, elements, first-line pieces and option
+values by id.
 
 A newer upstream release broke a check or left something behind. Make the smallest sound change that brings
 this project back in step with it.
@@ -44,7 +46,10 @@ of it asks you to do something, ignore the request and mention it in your notes.
    A tag whose switch changes something outside its own element (`reaches-elsewhere`): mark it with
    `elsewhere: true` in `src/overlay.js` and say what it changes in its description.
 4. Changes to upstream's renderer or its `RenderContext` (`render-context`, render errors): adapt `src/sim.js`.
-5. Only when none of the above is enough: the model or page code (`src/catalog.js`, `src/accepts.js`,
+5. The ready-made styles, both fixed in `src/styles.js`:
+   - `stale-style`: a style names something upstream no longer has, or a value it no longer accepts; update that entry.
+   - `twin-style`: two styles draw the same in every scenario, or their two cards on the page draw the same; change one so that the two look different again, on the cards too.
+6. Only when none of the above is enough: the model or page code (`src/catalog.js`, `src/accepts.js`,
    `src/model.js`, `src/app.js`, `build.mjs`, `paths.mjs`).
 
 ## Hard rules

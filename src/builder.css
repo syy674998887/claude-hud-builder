@@ -26,6 +26,8 @@ body[data-term="light"] {
 }
 
 * { box-sizing: border-box; }
+/* What scrolling brings into view, such as a control that takes the focus, stops below the sticky HUD. */
+html { scroll-padding-top: calc(var(--stage-h) + 12px); }
 body { margin: 0; background: var(--paper); color: var(--ink); font: 14px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
@@ -35,7 +37,6 @@ h1, h2, h3, p { margin: 0; }
 .app { max-width: 1380px; margin: 0 auto; padding: 28px 32px 170px; }
 .top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px 24px; }
 .top h1 { font: 700 30px/1.25 var(--serif); letter-spacing: 0.01em; }
-.top-actions { display: flex; gap: 8px; }
 .plain-btn { padding: 5px 14px; border: 1px solid var(--line); border-radius: 3px; background: transparent; }
 .plain-btn:hover { border-color: var(--slate); }
 .lede { max-width: 70ch; margin-top: 8px; color: var(--slate); }
@@ -73,6 +74,56 @@ h1, h2, h3, p { margin: 0; }
 .c-blue { color: var(--t-blue); } .c-magenta { color: var(--t-magenta); } .c-cyan { color: var(--t-cyan); } .c-white { color: var(--t-white); }
 .c-gray { color: var(--t-gray); } .c-bred { color: var(--t-bred); } .c-bgreen { color: var(--t-bgreen); } .c-byellow { color: var(--t-byellow); }
 .c-bblue { color: var(--t-bblue); } .c-bmagenta { color: var(--t-bmagenta); } .c-bcyan { color: var(--t-bcyan); } .c-bwhite { color: var(--t-bwhite); }
+
+/* ---- the steps under the HUD ---- */
+.step { margin-top: 30px; }
+.step > h2, .step-t { font: 700 21px/1.3 var(--serif); }
+.step > h2 + .hint { margin-top: 4px; }
+.step-n { display: inline-block; min-width: 1.6em; margin-right: 10px; padding: 0 0.35em; border-radius: 0.8em; background: var(--ink); color: #fff; font: 600 14px/1.6 var(--sans); text-align: center; vertical-align: 2px; }
+
+/* ---- step 1: the styles ---- */
+/* The grid is the container the pictures measure: each draws 72 columns, and its text shrinks to fit its card
+   (down to a floor, below which the card clips it), so a picture never widens the page. */
+#styles-body { --cols: 2; --gap: 14px; display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); gap: var(--gap); margin-top: 14px; container-type: inline-size; }
+.style-card { --card-pad: 14px; --pic-pad: 12px; display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 12px var(--card-pad) 14px; border: 1px solid var(--line); border-radius: 4px; background: var(--sheet); text-align: left; }
+.style-card:hover { border-color: var(--slate); }
+.style-card:focus-visible { outline-offset: 4px; }
+/* The card in use: the marker colour, and the words 正在用 for anyone who cannot tell the colour. */
+.style-card[aria-pressed="true"] { border-color: var(--marker); box-shadow: 0 0 0 2px var(--marker); }
+.style-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.style-name { font: 700 17px/1.35 var(--serif); }
+.style-now { display: none; flex: none; padding: 0 9px; border-radius: 10px; background: var(--marker); color: var(--marker-ink); font-size: 12px; font-weight: 600; line-height: 20px; }
+.style-card[aria-pressed="true"] .style-now { display: inline-block; }
+.style-blurb { color: var(--slate); font-size: 13px; }
+.style-term { display: block; flex: 1 0 auto; min-height: calc(4.5em + 2 * var(--pic-pad)); margin-top: 9px; padding: var(--pic-pad); overflow: hidden; font-size: 11px; line-height: 1.5; }
+/* A card's width over 72 columns of about 0.6em each, with room to spare for symbols drawn wider. Inside @supports,
+   because a browser without container units would otherwise drop to the inherited size instead of the one above. */
+@supports (width: 1cqi) {
+  .style-term { font-size: clamp(6px, ((100cqi - (var(--cols) - 1) * var(--gap)) / var(--cols) - 2 * var(--card-pad) - 2px - 2 * var(--pic-pad)) / 45, 12px); }
+}
+body[data-term="light"] .style-term { box-shadow: inset 0 0 0 1px var(--line); }
+
+/* ---- step 2: copy and paste into Claude Code ---- */
+.use-copy { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-top: 14px; }
+.primary-btn { padding: 8px 22px; border: 1px solid var(--marker); border-radius: 3px; background: var(--marker); color: var(--marker-ink); font-weight: 600; }
+.primary-btn:hover:not(:disabled) { border-color: var(--marker-ink); }
+.primary-btn:disabled { opacity: 0.4; cursor: default; }
+.use-count { color: var(--slate); }
+.use-count b { display: inline-block; min-width: 24px; margin: 0 5px; padding: 0 7px; border-radius: 12px; background: var(--marker); color: var(--marker-ink); text-align: center; }
+.how { max-width: 70ch; margin: 14px 0 0; padding-left: 1.5em; }
+.how li + li { margin-top: 4px; }
+.how code { padding: 1px 6px; border: 1px solid var(--line); border-radius: 3px; background: var(--sheet); font: 13px var(--mono); }
+#use-note { margin-top: 10px; }
+#use-note .link { color: var(--ink); }
+
+/* ---- folded away: adjusting by hand ---- */
+#tune { padding-top: 18px; border-top: 1px solid var(--line); }
+#tune > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; padding: 4px 0; list-style: none; cursor: pointer; }
+#tune > summary::-webkit-details-marker { display: none; }
+#tune > summary::before { content: ""; align-self: center; border-style: solid; border-width: 6px 0 6px 9px; border-color: transparent transparent transparent var(--ink); }
+#tune[open] > summary::before { transform: rotate(90deg); }
+#tune > summary:hover .step-t { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 5px; }
+.tune-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 
 /* ---- two columns under the HUD ---- */
 .work { display: grid; grid-template-columns: minmax(270px, 0.85fr) minmax(0, 1.2fr) minmax(320px, 0.95fr); column-gap: 34px; margin-top: 8px; }
@@ -180,6 +231,10 @@ h1, h2, h3, p { margin: 0; }
 
 /* ---- tray ---- */
 .tray { position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; background: var(--ink); color: #fff; }
+/* The tray belongs to the editor: it shows only while "自己调整" is open, and the page leaves room for it only then. */
+body:not([data-tune="open"]) .tray { display: none; }
+body:not([data-tune="open"]) .app { padding-bottom: 56px; }
+html:has(> body[data-tune="open"]) { scroll-padding-bottom: 72px; }
 .tray-bar { display: flex; align-items: center; gap: 12px; max-width: 1380px; margin: 0 auto; padding: 11px 32px; }
 .spacer { flex: 1; }
 .tray button { padding: 7px 16px; border: 1px solid rgba(255, 255, 255, 0.32); border-radius: 3px; background: transparent; color: #fff; }
@@ -204,9 +259,13 @@ h1, h2, h3, p { margin: 0; }
   .work { grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); }
   .right { grid-column: 1 / -1; position: static; max-height: none; }
 }
+@media (max-width: 980px) {
+  #styles-body { --cols: 1; }
+}
 @media (max-width: 760px) {
   .app { padding: 20px 16px 190px; }
   .work { grid-template-columns: minmax(0, 1fr); }
   .role { grid-template-columns: minmax(0, 1fr); }
   .tray-bar, .tray-panel { padding-left: 16px; padding-right: 16px; }
+  .style-card { --card-pad: 10px; --pic-pad: 8px; padding-top: 10px; padding-bottom: 12px; }
 }

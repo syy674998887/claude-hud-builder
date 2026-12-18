@@ -17,7 +17,7 @@ import { configPath as findConfig, overridePath, pluginRoot as findPlugin, readC
 import { escapeHtml } from "./src/ansi.js";
 import { buildCatalog, schemaFrom } from "./src/catalog.js";
 import { createModel } from "./src/model.js";
-import { makeDemo, renderHud, SCENARIOS } from "./src/sim.js";
+import { makeDemo, renderCard, renderHud, SCENARIOS } from "./src/sim.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const UPSTREAM_REPO = "https://github.com/jarrodwatts/claude-hud";
@@ -197,6 +197,23 @@ try {
   // "Start from my current config" must show no changes; if it does, the page misreads this config.
   const changed = model.diff(current).map(([key]) => key);
   if (changed.length > 0) console.warn(`warning: the page will list ${changed.length} changes before anything is touched: ${changed.join(", ")}`);
+  // A style the renderer cannot draw only loses the picture on its card, so it is a warning, not a failure.
+  for (const style of catalog.styles ?? []) {
+    try {
+      const lines = renderCard(hud, model.raw(model.styled(style)), { demo, now });
+      if (!Array.isArray(lines) || !lines.every((line) => typeof line === "string")) throw new Error("renderLines() gave no list of lines");
+    } catch (error) {
+      console.warn(`warning: the style ${style.id} cannot be drawn on the demo session, so its card on the page shows no picture: ${error.message}`);
+    }
+  }
+  // The page asks which style the HUD shows after every change; failing that only leaves every card unpressed.
+  if ((catalog.styles ?? []).length > 0) {
+    try {
+      model.styleOf(current);
+    } catch (error) {
+      console.warn(`warning: the page cannot tell which style the HUD shows, so no style card will show as in use: ${error.message}`);
+    }
+  }
 } catch (error) {
   fail(`the page's model or claude-hud's renderer fails on the demo session:\n${error.stack}`);
 }
@@ -393,28 +410,13 @@ window.HUD_BUILDER = ${inline(boot)};
 ${inline({ imports: { ...shimModules, ...hudModules, ...appModules } })}
 </script>
 </head>
-<body data-term="dark">
+<body data-term="dark" data-tune="closed">
 <div class="app">
 <p class="boot-fail" id="boot-fail" hidden>这个浏览器没能运行页面里内置的渲染代码，所以下面是空的。请换用 Chrome 打开这个${hosted ? "页面" : "文件"}。<span id="boot-why"></span></p>
 <header class="top">
 <h1>搭一条你的 HUD</h1>
-<div class="top-actions">
-<button type="button" class="plain-btn" id="start-current">${hosted ? "从插件默认设置开始" : "载入我现在的设置"}</button>
-<button type="button" class="plain-btn" id="start-empty">清空重来</button>
-<button type="button" class="plain-btn" id="import-open" aria-expanded="false" aria-controls="import">贴入我的 config.json</button>
-</div>
 </header>
-<p class="lede">从空白开始：点标签把内容加进来，上面的 HUD 立刻跟着变；点已经加进来的标签可以换写法，位置在「排版」里拖。预览由 claude-hud ${escapeHtml(version)} 自己的渲染代码画出，会话内容是虚构的示例。</p>
-${hosted ? '<p class="hosted-note" id="hosted-note">这是放在网上的版本，读不到你电脑上的 HUD 设置，所以拿插件的默认设置当「现在」。想从你自己的设置改起，点「贴入我的 config.json」，把文件内容贴进来。</p>\n' : ""}<section class="import" id="import" aria-label="贴入 config.json" hidden>
-<label class="import-title" for="import-text">config.json 的内容</label>
-<p class="hint">文件通常在 ~/.claude/plugins/claude-hud/config.json。贴进来的内容只留在这个浏览器里，不会上传到任何地方。</p>
-<textarea id="import-text" rows="7" spellcheck="false" autocomplete="off" placeholder='{ "lineLayout": "expanded", "display": { "showTools": true } }'></textarea>
-<div class="import-actions">
-<button type="button" class="plain-btn" id="import-apply">用这份设置</button>
-<button type="button" class="plain-btn" id="import-clear" hidden>${hosted ? "换回插件默认设置" : "换回原来的设置"}</button>
-</div>
-<div class="import-status" id="import-status" role="status"></div>
-</section>
+<p class="lede">${(catalog.styles ?? []).length > 0 ? "挑一套喜欢的样式" : "把想看的东西加进来"}，复制，贴进 Claude Code 就能用。预览由 claude-hud ${escapeHtml(version)} 自己的渲染代码画出，会话内容是虚构的示例。</p>
 
 <section class="stage" id="stage" aria-label="HUD 预览">
 <div class="stage-bar">
@@ -426,6 +428,43 @@ ${hosted ? '<p class="hosted-note" id="hosted-note">这是放在网上的版本�
 <p class="stage-note" id="scenario-note"></p>
 </section>
 
+<section class="step" id="styles">
+<h2><span class="step-n">1</span>选一套样式</h2>
+<p class="hint">点一下，上面的预览就换成这一套。每张小图都是 claude-hud 自己画的。配色是照深色终端调的，浅色终端上有几套会偏淡，可以把上面的终端底色换成浅色先看看。</p>
+<div id="styles-body"></div>
+</section>
+
+<section class="step" id="use">
+<h2><span class="step-n">2</span>复制，贴进 Claude Code</h2>
+<div class="use-copy">
+<button type="button" class="primary-btn" id="copy-main">复制这套设置</button>
+<span class="use-count" id="use-count"></span>
+</div>
+<ol class="how">
+<li>点「复制这套设置」。</li>
+<li>在 Claude Code 里输入 <code>/hud</code>，后面贴上复制的内容，回车。</li>
+<li>Claude 会先给你看预览，等你同意再保存。想退回去，再输入 <code>/hud</code>，让它撤销刚才的改动。</li>
+</ol>
+<p class="hint" id="use-note"></p>
+</section>
+
+<details class="step" id="tune">
+<summary><span class="step-t">想再改改？自己调整</span><span class="hint">加减内容、换位置、换颜色。不改也可以。</span></summary>
+<div class="tune-actions">
+<button type="button" class="plain-btn" id="start-current">${hosted ? "从插件默认设置开始" : "载入我现在的设置"}</button>
+<button type="button" class="plain-btn" id="start-empty">清空重来</button>
+<button type="button" class="plain-btn" id="import-open" aria-expanded="false" aria-controls="import">贴入我的 config.json</button>
+</div>
+${hosted ? '<p class="hosted-note" id="hosted-note">这是放在网上的版本，读不到你电脑上的 HUD 设置，所以拿插件的默认设置当「现在」。想从你自己的设置改起，点「贴入我的 config.json」，把文件内容贴进来。</p>\n' : ""}<section class="import" id="import" aria-label="贴入 config.json" hidden>
+<label class="import-title" for="import-text">config.json 的内容</label>
+<p class="hint">文件通常在 ~/.claude/plugins/claude-hud/config.json。贴进来的内容只留在这个浏览器里，不会上传到任何地方。</p>
+<textarea id="import-text" rows="7" spellcheck="false" autocomplete="off" placeholder='{ "lineLayout": "expanded", "display": { "showTools": true } }'></textarea>
+<div class="import-actions">
+<button type="button" class="plain-btn" id="import-apply">用这份设置</button>
+<button type="button" class="plain-btn" id="import-clear" hidden>${hosted ? "换回插件默认设置" : "换回原来的设置"}</button>
+</div>
+<div class="import-status" id="import-status" role="status"></div>
+</section>
 <div class="work">
 <section id="palette">
 <h2>标签</h2>
@@ -447,6 +486,7 @@ ${hosted ? '<p class="hosted-note" id="hosted-note">这是放在网上的版本�
 <p class="hint">不属于某一个标签的设置：布局、语言、分隔线、宽度和颜色。</p>
 <div id="whole-body"></div>
 </section>
+</details>
 <footer class="about" id="about">${aboutHtml}</footer>
 </div>
 
@@ -488,7 +528,7 @@ if (hosted) {
 console.log(`claude-hud ${version}${upstreamInfo.commit ? ` at ${upstreamInfo.commit.slice(0, 12)}` : ""}${upstreamInfo.date ? ` (${upstreamInfo.date})` : ""}`);
 console.log(`renderer modules packed: ${Object.keys(hudModules).length}; page modules: ${Object.keys(appModules).length}; stand-ins: ${Object.keys(shimModules).join(", ")}`);
 const noteKinds = Object.entries(Object.groupBy(catalog.notes ?? [], (note) => note.kind)).map(([kind, list]) => `${kind} ${list.length}`);
-console.log(`config keys: ${allKeys.length}; tags: ${catalog.tags.length}; unsorted keys: ${catalog.unsorted.length}; catalog notes: ${noteKinds.join(", ") || "none"}`);
+console.log(`config keys: ${allKeys.length}; tags: ${catalog.tags.length}; styles: ${catalog.styles?.length ?? 0}; unsorted keys: ${catalog.unsorted.length}; catalog notes: ${noteKinds.join(", ") || "none"}`);
 if (!hosted) console.log(`terminal columns from the last real render: ${columns ?? "unknown"}`);
 // The page starts from config.json alone. Keys set in claude-hud.json win over it in the real HUD.
 if (!hosted && configArg === undefined && fs.existsSync(overridePath())) {

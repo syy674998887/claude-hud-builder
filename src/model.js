@@ -10,12 +10,32 @@
 //   segments        every first-line piece, in the order the current layout draws them
 //   rightAlign      elements that start a right-aligned run in their row
 //   costPlacement   the builder's own "@costPlacement" choice; each "@name" choice lives in state.name
+//
+// A ready-made style (catalog.styles) is not a state of its own: styled() builds the state for it with the
+// same actions the page offers, so whatever a style turns into is a state like any other.
 import { holds } from "./catalog.js";
 import { OVERLAY } from "./overlay.js";
 
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
+/** A value as JSON gives it back, or undefined when JSON cannot carry it (a function, a cycle, a BigInt). */
+function jsonValue(value) {
+  try {
+    const text = JSON.stringify(value);
+    return text === undefined ? undefined : JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+/** Deep equality of JSON data, whatever order an object's keys come in. */
+function equal(a, b) {
+  if (a === b) return true;
+  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => equal(item, b[index]));
+  if (!isObject(a) || !isObject(b)) return false;
+  const names = Object.keys(a);
+  return names.length === Object.keys(b).length && names.every((name) => Object.hasOwn(b, name) && equal(a[name], b[name]));
+}
 
 export const getPath = (source, key) => key.split(".").reduce((node, part) => (isObject(node) ? node[part] : undefined), source);
 export function setPath(target, key, value) {
@@ -383,10 +403,14 @@ export function createModel({ base, allKeys, catalog, check, rawConfig, merge })
     return config;
   }
 
-  /** The keys to set, as [key, value] pairs, so that the plugin reads what this state shows. File paths are never part of it. */
-  function diff(state) {
+  /**
+   * The keys to set, as [key, value] pairs, so that the plugin reads what this state shows. File paths are never
+   * part of it. Keys listed in `also` are part of it whether they changed or not, with the value they have now.
+   */
+  function diff(state, also = []) {
     const now = flat(state);
-    const changed = allKeys.filter((key) => !files.has(key) && !same(now[key], getPath(base, key)));
+    const stated = new Set(Array.isArray(also) ? also : []);
+    const changed = allKeys.filter((key) => !files.has(key) && (stated.has(key) || !same(now[key], getPath(base, key))));
     const set = rawConfig !== undefined && merge ? settled(now, changed) : changed;
     return allKeys.filter((key) => set.includes(key)).map((key) => [key, now[key]]);
   }
@@ -443,17 +467,23 @@ export function createModel({ base, allKeys, catalog, check, rawConfig, merge })
     return state;
   }
 
-  /** The HUD exactly as it is configured now. */
-  function fromCurrent() {
-    const order = baseList("elementOrder");
+  /** The board and the "@" choices a config stands for, with no options changed; `read` gives its value for a key. */
+  function startFrom(read) {
+    const list = (key) => (Array.isArray(read(key)) ? read(key) : []);
+    const order = list("elementOrder");
     const state = {
       opts: {},
-      rows: rowsFrom(order, baseList("display.mergeGroups")),
-      segments: drawnOrder(baseList("projectLineOrder"), layoutFrom(getPath(base, "lineLayout"))),
-      rightAlign: [...baseList("display.rightAlign")]
+      rows: rowsFrom(order, list("display.mergeGroups")),
+      segments: drawnOrder(list("projectLineOrder"), layoutFrom(read("lineLayout"))),
+      rightAlign: [...list("display.rightAlign")]
     };
     for (const { field, block, is, other } of pseudo.values()) state[field] = clone(order.includes(block) ? is : other);
     return state;
+  }
+
+  /** The HUD exactly as it is configured now. */
+  function fromCurrent() {
+    return startFrom((key) => getPath(base, key));
   }
 
   /**
@@ -499,8 +529,162 @@ export function createModel({ base, allKeys, catalog, check, rawConfig, merge })
     return state;
   }
 
+  // ---------- ready-made styles ----------
+
+  // What a style decides, beyond the board and the "@" choices: every tag's own switches and the keys every
+  // style resets. Everything else keeps the value the config in effect has.
+  const styleKeys = (catalog.styleKeys ?? []).filter((key) => keys.has(key));
+  const switches = new Set(tags.flatMap((tag) => [tag.flag, tag.textKey, ...Object.keys(tag.off ?? {})]).filter((key) => keys.has(key)));
+  const scope = allKeys.filter((key) => switches.has(key) || styleKeys.includes(key));
+  const defaults = new Map(catalog.schema.map((entry) => [entry.key, entry.default]));
+  // A value that makes the check itself fail is refused like any other.
+  const takes = (key, value) => {
+    try {
+      return allowed(key, value);
+    } catch {
+      return false;
+    }
+  };
+  /** The plugin's default for a key, when there is one the plugin takes. */
+  const fallback = (key) => {
+    const value = jsonValue(defaults.get(key));
+    return value !== undefined && takes(key, value) ? { value } : undefined;
+  };
+  const listOf = (value) => (Array.isArray(value) ? [...new Set(value)] : []);
+
+  /** The style an argument stands for: a catalog style by its id, or a style object; anything else is none. */
+  function styleFor(styleOrId) {
+    if (typeof styleOrId === "string") return (catalog.styles ?? []).find((style) => style.id === styleOrId);
+    return isObject(styleOrId) && typeof styleOrId.id === "string" ? styleOrId : undefined;
+  }
+
+  /** The plugin's own look: its defaults for everything a style decides, and the board a fresh install has. */
+  function plainLook() {
+    const state = startFrom((key) => defaults.get(key));
+    for (const key of scope) {
+      const choice = fallback(key);
+      if (choice) put(state, key, choice.value);
+    }
+    // In case the plugin refuses its own default layout, the pieces follow the layout the state really has.
+    const listed = defaults.get("projectLineOrder");
+    state.segments = drawnOrder(Array.isArray(listed) ? listed : [], layoutOf(state));
+    // The board as the page keeps it after any change. The default order can list an element whose tag sits
+    // elsewhere; it draws nothing there, but on a config with an order of its own the page would write it
+    // out, and then drop it again after a reload.
+    sync(state);
+    return state;
+  }
+
+  /** A style built with the page's own actions, and the values it names that are left out. */
+  function look(style) {
+    const set = isObject(style.set) ? style.set : {};
+    const named = (key) => Object.hasOwn(set, key);
+    const skips = [];
+    // The style's value when the plugin takes it, else the plugin's default. A tag's own switch that the
+    // style does not name stays as the style's tags left it, so naming one in some style never switches a
+    // tag on in the others.
+    const valueFor = (key) => {
+      if (named(key)) {
+        const value = jsonValue(set[key]);
+        if (value !== undefined && takes(key, value)) return { value };
+        skips.push({ key, value: set[key] });
+      }
+      return switches.has(key) ? undefined : fallback(key);
+    };
+
+    const state = empty();
+    // The layout first, so that tags land where it puts them and the first line follows it.
+    const layout = styleKeys.includes("lineLayout") ? valueFor("lineLayout") : undefined;
+    if (layout) setOption(state, "lineLayout", layout.value);
+    for (const tagId of listOf(style.tags)) addTag(state, tagId);
+    for (const key of styleKeys) {
+      if (key === "lineLayout") continue;
+      const choice = valueFor(key);
+      if (choice) setOption(state, key, choice.value);
+    }
+    for (const key of Object.keys(set)) {
+      if (!key.startsWith("@")) continue;
+      const value = jsonValue(set[key]);
+      if (pseudo.has(key) && value !== undefined && choicesOf(key).some((choice) => same(choice, value))) setOption(state, key, value);
+      else skips.push({ key, value: set[key] });
+    }
+
+    // The rows it lists go on top, in its order, as far as their elements have a row now; the rest keep
+    // their order below them. Each element counts once, where it is first listed.
+    const arranged = new Set();
+    let above;
+    for (const row of Array.isArray(style.rows) ? style.rows : []) {
+      let previous;
+      for (const blockId of Array.isArray(row) ? row : []) {
+        if (!blockIds.includes(blockId) || arranged.has(blockId)) continue;
+        arranged.add(blockId);
+        if (!placed(state, blockId)) continue;
+        if (previous !== undefined) moveBlock(state, blockId, { after: previous });
+        else if (above !== undefined) moveBlock(state, blockId, { rowAfter: above });
+        else {
+          // The very top: a row of its own above whatever else is in the first row.
+          const anchor = state.rows[0].find((id) => id !== blockId);
+          if (anchor !== undefined) moveBlock(state, blockId, { rowBefore: anchor });
+        }
+        if (previous === undefined) above = blockId;
+        previous = blockId;
+      }
+    }
+    // The pieces it lists lead the first line, in its order.
+    const line = listOf(style.line).filter((id) => state.segments.includes(id));
+    for (let index = line.length - 1; index >= 0; index -= 1) moveSegment(state, line[index], state.segments[0]);
+    for (const blockId of listOf(style.rightAlign)) {
+      if (blockIds.includes(blockId) && !state.rightAlign.includes(blockId)) toggleRightAlign(state, blockId);
+    }
+    return { state, skips };
+  }
+
+  /**
+   * A new state: the config in effect with a style applied, given by its id or as a style object in the
+   * catalog's shape. The same config and style always give the same state; an id no style has, or anything
+   * that is not a style, gives the HUD as it is.
+   */
+  function styled(styleOrId) {
+    const style = styleFor(styleOrId);
+    if (!style) return fromCurrent();
+    return style.plain === true ? plainLook() : look(style).state;
+  }
+
+  /** The values of a style's `set` that styled() leaves out because the plugin (or the "@" choice) refuses them. */
+  function styleSkips(styleOrId) {
+    const style = styleFor(styleOrId);
+    return !style || style.plain === true ? [] : look(style).skips;
+  }
+
+  // Each catalog style's config, worked out once: styleOf runs on every repaint.
+  let looks;
+  /** The id of the first catalog style that gives exactly this state's config, else null. */
+  function styleOf(state) {
+    const styles = catalog.styles ?? [];
+    looks ??= styles.map((style) => flat(styled(style)));
+    const now = flat(state);
+    const index = looks.findIndex((config) => equal(config, now));
+    return index < 0 ? null : styles[index].id;
+  }
+
+  // The keys some catalog style changes on the config in effect, worked out once.
+  let pins;
+  /**
+   * The keys any catalog style changes on the config in effect, in the order of the config's keys. Whoever
+   * copies one style's changes after having applied another's needs all of these stated, kept ones included:
+   * setting a key is the only way to take back what the earlier style did to it. diff(state, stylePins())
+   * states them.
+   */
+  function stylePins() {
+    if (!pins) {
+      const named = new Set((catalog.styles ?? []).flatMap((style) => diff(styled(style)).map(([key]) => key)));
+      pins = allKeys.filter((key) => named.has(key));
+    }
+    return [...pins];
+  }
+
   return {
     catalog, get, isOn, place, tagById, addTag, removeTag, setOption, activeBlocks, visibleRows, tail, activeSegments, segmentActive,
-    moveBlock, moveSegment, toggleRightAlign, flat, raw, diff, empty, fromCurrent, adopt, expanded
+    moveBlock, moveSegment, toggleRightAlign, flat, raw, diff, empty, fromCurrent, adopt, expanded, styled, styleOf, styleSkips, stylePins
   };
 }
