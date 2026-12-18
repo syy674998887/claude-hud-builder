@@ -73,6 +73,11 @@ export function makeDemo(now) {
       { id: "agent-1", type: "Explore", model: "claude-haiku-5-5", description: "Find every auth call site", status: "running", startTime: ago(48_000), effort: "medium" },
       { id: "agent-2", type: "code-reviewer", model: "claude-sonnet-5-5", description: "Review the login changes", status: "completed", startTime: ago(3 * MIN), endTime: ago(20_000), effort: "high" }
     ],
+    // What is still running, for the two counts: the agent above that has not finished, and one workflow.
+    openTasks: [
+      { kind: "agent", startTime: ago(48_000) },
+      { kind: "workflow", startTime: ago(6 * MIN) }
+    ],
     todos: [
       { content: "Reproduce the login redirect bug", status: "completed" },
       { content: "Patch the redirect guard", status: "completed" },
@@ -166,7 +171,7 @@ export const SCENARIOS = [
         cost: { total_cost_usd: 0.42, total_duration_ms: 3 * MIN }
       },
       transcript: {
-        tools: [], skills: [], mcpServers: [], agents: [], todos: [], compactionCount: 0,
+        tools: [], skills: [], mcpServers: [], agents: [], openTasks: [], todos: [], compactionCount: 0,
         sessionStart: new Date(now - 3 * MIN),
         sessionTokens: { inputTokens: 1_200, outputTokens: 900, cacheCreationTokens: 18_000, cacheReadTokens: 10_000 },
         lastTurnTokens: { inputTokens: 200, outputTokens: 400, cacheCreationTokens: 2_000, cacheReadTokens: 10_000 }
@@ -185,7 +190,7 @@ function needsTranscript(config, stdin, hud) {
   return (
     d.showTools || d.showSkills || d.showMcp || d.showAgents || d.showTodos ||
     d.showConfigCounts || d.showSessionTokens || d.showLastTurnTokens || d.showCompactions || d.showAdvisor ||
-    d.showSessionStartDate || d.showLastResponseAt || d.showEffortLevel ||
+    d.showSessionStartDate || d.showLastResponseAt || d.showEffortLevel || d.showAgentCount || d.showWorkflowCount ||
     d.modelSource !== "stdin" ||
     hud.isContextUnreported(stdin)
   );

@@ -48,6 +48,8 @@ export const OVERLAY = {
     { id: "version", title: "版本" },
     // The output of the statusLine command's --extra-cmd: no config key switches it, it can only be ordered.
     { id: "extra", title: "命令输出", external: true },
+    { id: "agentCount", title: "子代理数" },
+    { id: "workflowCount", title: "工作流数" },
     { id: "duration", title: "时长" },
     { id: "cost", title: "费用" },
     { id: "speed", title: "输出速度" },
@@ -56,11 +58,13 @@ export const OVERLAY = {
     { id: "compactions", title: "压缩次数" }
   ],
   /**
-   * The order each layout draws the first-line pieces in when projectLineOrder is empty. The multi-line
-   * layout follows the plugin's own list of pieces; the single-line one draws a few of them elsewhere.
+   * The order each layout draws the first-line pieces in when projectLineOrder is empty. Neither follows the
+   * plugin's own list of pieces any more: since 0.23.0 both draw the two counts in the middle of the line
+   * while the list names them last. A layout left out here falls back to that list.
    */
   segmentOrder: {
-    compact: ["model", "project", "sessionName", "version", "compactions", "advisor", "duration", "cost", "speed", "extra", "auth"]
+    expanded: ["model", "project", "advisor", "sessionName", "version", "extra", "agentCount", "workflowCount", "duration", "cost", "speed", "auth", "compactions"],
+    compact: ["model", "project", "sessionName", "version", "compactions", "advisor", "duration", "cost", "speed", "extra", "agentCount", "workflowCount", "auth"]
   },
 
   /** Rows of the multi-line layout. Each one is a claude-hud "element". */
@@ -136,6 +140,8 @@ export const OVERLAY = {
       desc: "当前登录的订阅方案；用 API Key 时显示 API Key。",
       options: ["display.showAuthUser", "display.authUserFullEmail", "display.authUserLength"]
     },
+    { id: "agentCount", group: "line1", title: "运行中的子代理数", segment: "agentCount", flag: "display.showAgentCount", desc: "这次会话里还在跑的子代理有几个，一个都没有时显示 0。和「子代理」那一行不同，它只报个数，而且每一个在跑的都算。", options: [] },
+    { id: "workflowCount", group: "line1", title: "运行中的工作流数", segment: "workflowCount", flag: "display.showWorkflowCount", desc: "这次会话里还在跑的工作流有几个，一个都没有时显示 0。工作流里面的子代理不算进子代理数。", options: [] },
     {
       id: "custom", group: "line1", title: "自定义文字", fixed: true, textKey: "display.customLine", defaultText: "✦ 专注",
       desc: "在第一行加一段你自己的文字。",
@@ -152,8 +158,8 @@ export const OVERLAY = {
       desc: "5 小时和每周两个用量窗口。",
       options: [
         "display.usageBarEnabled", "display.usageCompact", "display.usageValue", "display.timeFormat", "display.showResetLabel", "display.hourCycle",
-        "display.showClockSeconds", "display.usagePace", "display.sevenDayThreshold", "display.usageThreshold", "display.usageWarningThreshold",
-        "display.usageCriticalThreshold", "display.showModelScopedUsage", "display.externalUsageFreshnessMs"
+        "display.showClockSeconds", "display.usagePace", "display.sevenDayThreshold", "display.usageThreshold", "display.usageCautionThreshold",
+        "display.usageWarningThreshold", "display.usageCriticalThreshold", "display.showModelScopedUsage", "display.externalUsageFreshnessMs"
       ]
     },
 
@@ -263,6 +269,7 @@ export const OVERLAY = {
     "display.usagePace": { title: "节奏提醒", desc: "按当前速度会在重置前用完时，标成警告色或危险色并加上 ▲。切到「用量吃紧」可以看到。" },
     "display.sevenDayThreshold": { title: "每周用量从多少开始显示", ...PERCENT, desc: "低于这个百分比时不显示每周用量，0 表示一直显示。" },
     "display.usageThreshold": { title: "用量低于多少时整段隐藏", ...PERCENT, desc: "两个窗口都低于这个百分比时不显示用量，0 表示一直显示。" },
+    "display.usageCautionThreshold": { title: "提醒线", ...PERCENT, desc: "用量到这个百分比先变成提醒色，再往上才是警告色。0 表示不分这一档；设得不比警告线低也等于没有。" },
     "display.usageWarningThreshold": { title: "警告线", ...PERCENT },
     "display.usageCriticalThreshold": { title: "危险线", ...PERCENT },
     "display.showModelScopedUsage": { title: "按模型的每周限额", desc: "这份数据要靠外部用量快照提供，没有配置时看不到，示例里也没有。" },
@@ -299,6 +306,7 @@ export const OVERLAY = {
     { key: "colors.context", title: "上下文", desc: "正常范围内" },
     { key: "colors.usage", title: "用量", desc: "正常范围内" },
     { key: "colors.warning", title: "警告色" },
+    { key: "colors.usageCaution", title: "用量提醒色", desc: "提醒线到警告线之间；没设提醒线时用不到" },
     { key: "colors.usageWarning", title: "用量警告色" },
     { key: "colors.critical", title: "危险色" },
     { key: "colors.label", title: "标签和次要文字" },
