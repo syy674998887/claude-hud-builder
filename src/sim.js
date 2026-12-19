@@ -234,3 +234,14 @@ export function renderHud(hud, rawConfig, { demo, patch = {}, width, now }) {
   hud.setLanguage(config.language);
   return hud.renderLines(renderContext(hud, config, { demo, patch }), width, now);
 }
+
+/** The width the page draws a style's card at. The stylesheet sizes the card's text for this many columns. */
+export const CARD_COLUMNS = 72;
+
+/**
+ * The picture on a style's card: the first scenario at the card's width. A config can force a width of its own
+ * on the HUD whatever the terminal's; a card always draws its own, so that one switch is left off.
+ */
+export function renderCard(hud, rawConfig, { demo, now }) {
+  return renderHud(hud, { ...rawConfig, forceMaxWidth: false }, { demo, patch: SCENARIOS[0].patch(now), width: CARD_COLUMNS, now });
+}

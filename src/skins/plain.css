@@ -1,0 +1,47 @@
+/* 留白: white paper, hairlines, bold sans headings and one red. Panels are told apart by rules and space, not by
+   fills; the red marks only what is in use and the one thing to press. */
+html[data-skin="plain"] {
+  color-scheme: light;
+  --paper: #ffffff;
+  --sheet: #ffffff;
+  --field: #ffffff;
+  --ink: #111111;
+  --on-ink: #ffffff;
+  --slate: #6b6b6b;
+  --line: #cfcfcf;
+  --marker: #e30613;
+  --marker-ink: #ffffff;
+  --warn: #c40812;
+  --tray: #ffffff;
+  --on-tray: #111111;
+  --hover: #f2f2f2;
+  --marker-wash: rgba(227, 6, 19, 0.06);
+  --tray-soft: rgba(17, 17, 17, 0.62);
+  --tray-line: rgba(17, 17, 17, 0.24);
+  --tray-rule: rgba(17, 17, 17, 0.14);
+  --tray-rule-soft: rgba(17, 17, 17, 0.08);
+  --body: "Helvetica Neue", Helvetica, Arial, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
+  --head: var(--body);
+  --head-weight: 700;
+  --rule-w: 2px;
+  --r-xs: 0;
+  --r-s: 0;
+  --r-m: 0;
+  --r-pill: 0;
+}
+/* A white terminal on a white page needs the hairline that the dark one does without. */
+html[data-skin="plain"] body[data-term="light"] { --term-edge: var(--line); }
+html[data-skin="plain"] .top h1 { font-size: 36px; line-height: 1.2; }
+html[data-skin="plain"] .step-n { border-radius: 0; }
+/* The rules that divide the page are black; the boxes of the controls keep grey hairlines. */
+html[data-skin="plain"] .stage { border-bottom-color: var(--ink); }
+html[data-skin="plain"] #tune,
+html[data-skin="plain"] #whole { border-top-color: var(--ink); }
+html[data-skin="plain"] .hosted-note { border-left-color: var(--ink); }
+/* The bar at the bottom is white like the page; a black hairline on top sets it off from what scrolls under it. */
+html[data-skin="plain"] .tray { box-shadow: 0 -1px 0 var(--ink); }
+/* The default hover draws a white edge on the red, which on a white page reads as the button shrinking. */
+html[data-skin="plain"] .primary-btn:hover:not(:disabled) { border-color: #b8040f; background: #b8040f; }
+html[data-skin="plain"] input[type="checkbox"] { accent-color: var(--ink); }
+html[data-skin="plain"] .tag-x { opacity: 0.85; }
+html[data-skin="plain"] .tag-x:hover { opacity: 1; }

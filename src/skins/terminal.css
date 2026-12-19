@@ -1,0 +1,58 @@
+/* 终端: the page as a command-line tool. Monospace everywhere, phosphor green, square dashed frames.
+   The page's own boxes are dashed wireframes; the HUD previews keep a solid frame, round corners and their own
+   colour, so they read as the real terminal window sitting in it. */
+html[data-skin="terminal"] {
+  color-scheme: dark;
+  --paper: #0c0f0d;
+  --sheet: #101412;
+  --field: #070908;
+  --ink: #c5d4c8;
+  --on-ink: #0c0f0d;
+  --slate: #7e9384;
+  --line: #34463a;
+  --marker: #45e07a;
+  --marker-ink: #03140a;
+  --warn: #ff6e6e;
+  --tray: #141a16;
+  --on-tray: #d8e6da;
+  --hover: #1b241e;
+  --marker-wash: rgba(69, 224, 122, 0.1);
+  --term-edge: #56685c;
+  --tray-soft: rgba(216, 230, 218, 0.68);
+  --tray-line: rgba(216, 230, 218, 0.3);
+  --tray-rule: rgba(216, 230, 218, 0.16);
+  --tray-rule-soft: rgba(216, 230, 218, 0.09);
+  --body: Menlo, "SF Mono", ui-monospace, Monaco, Consolas, "DejaVu Sans Mono", "Liberation Mono", "PingFang SC", "Microsoft YaHei", "Noto Sans Mono CJK SC", "Noto Sans CJK SC", monospace;
+  --head: var(--body);
+  --head-weight: 700;
+  --rule-w: 2px;
+  --r-xs: 0;
+  --r-s: 0;
+  --r-m: 0;
+  --r-pill: 0;
+}
+html[data-skin="terminal"] .term { border-radius: 6px; }
+html[data-skin="terminal"] .step-n { border-radius: 0; }
+/* Cards and panels are dashed frames; the card in use turns solid. */
+html[data-skin="terminal"] .style-card { border-style: dashed; }
+html[data-skin="terminal"] .style-card[aria-pressed="true"] { border-style: solid; }
+html[data-skin="terminal"] .right,
+html[data-skin="terminal"] .import { border: 1px dashed var(--line); }
+html[data-skin="terminal"] .stage { border-bottom-style: dashed; }
+html[data-skin="terminal"] #tune,
+html[data-skin="terminal"] #whole,
+html[data-skin="terminal"] .about { border-top-style: dashed; }
+html[data-skin="terminal"] .role { border-bottom-style: dashed; }
+html[data-skin="terminal"] .tray { box-shadow: 0 -1px 0 var(--line); }
+/* Prompt marks on headings only. The second declaration keeps screen readers from reading the mark out, where the
+   browser knows that syntax; the others keep the first. */
+html[data-skin="terminal"] .top h1::before { content: "$ "; content: "$ " / ""; color: var(--marker); }
+html[data-skin="terminal"] .work h2::before,
+html[data-skin="terminal"] #whole h2::before { content: "# "; content: "# " / ""; color: var(--slate); }
+html[data-skin="terminal"] .sub::before { content: "## "; content: "## " / ""; color: var(--slate); }
+/* Green means "in use" here, so problems and the boot failure are told in red. */
+html[data-skin="terminal"] .picks .bad { color: var(--warn); }
+html[data-skin="terminal"] .boot-fail { background: transparent; color: var(--warn); box-shadow: inset 0 0 0 1px var(--warn); }
+/* On a dark page the default hover (a dark edge on the green) would read as the button shrinking. */
+html[data-skin="terminal"] .primary-btn:hover:not(:disabled) { border-color: var(--ink); }
+html[data-skin="terminal"] input[type="checkbox"] { accent-color: var(--ink); }

@@ -1,0 +1,32 @@
+/* 夜间: the default look, 纸面, after dark. Same character: serif headings, an amber highlighter, quiet rules.
+   The page is charcoal with a little blue in it, the panels sit one step lighter, the text is warm paper-white. */
+html[data-skin="night"] {
+  color-scheme: dark;
+  --paper: #1a1d23;
+  --sheet: #23272e;
+  --field: #15181d;
+  --ink: #e8e4da;
+  --on-ink: #1a1d23;
+  --slate: #a5a8ae;
+  --line: #3a3f48;
+  --marker: #f2b53a;
+  --marker-ink: #231800;
+  --warn: #ff8f73;
+  --tray: #2a2e36;
+  --on-tray: #f0ece3;
+  --hover: #31363f;
+  --marker-wash: rgba(242, 181, 58, 0.12);
+  --term-edge: rgba(255, 255, 255, 0.12);
+  --tray-soft: rgba(240, 236, 227, 0.7);
+  --tray-line: rgba(240, 236, 227, 0.28);
+  --tray-rule: rgba(240, 236, 227, 0.14);
+  --tray-rule-soft: rgba(240, 236, 227, 0.08);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3);
+}
+/* The bar at the bottom is one step lighter than the page; a hairline on top keeps its edge crisp over what scrolls. */
+html[data-skin="night"] .tray { box-shadow: 0 -1px 0 var(--line); }
+/* On a dark page the default hover (a dark edge on the amber) would read as the button shrinking. */
+html[data-skin="night"] .primary-btn:hover:not(:disabled) { border-color: var(--ink); }
+/* A ticked box looks like the other pressed controls: a light fill. */
+html[data-skin="night"] input[type="checkbox"] { accent-color: var(--ink); }
+html[data-skin="night"] .choice[aria-pressed="true"] .now { opacity: 0.75; }

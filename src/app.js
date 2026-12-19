@@ -7,7 +7,8 @@ import { getUsageFromStdin, isContextUnreported } from "hud/stdin.ts";
 import { ansiToHtml, escapeHtml, xterm256 } from "./ansi.js";
 import { buildCatalog, holds } from "./catalog.js";
 import { createModel, getPath } from "./model.js";
-import { makeDemo, renderHud, SCENARIOS } from "./sim.js";
+import { makeDemo, renderCard, renderHud, SCENARIOS } from "./sim.js";
+import { DEFAULT_SKIN, skins } from "./skins.js";
 
 // configProblems is read through the namespace: an older claude-hud without it still loads the page.
 const { checkValue, mergeConfig } = hudConfig;
@@ -38,6 +39,12 @@ const FIXED_AT_START = { key: "display.customLinePosition", is: "first" };
 // The renderer prints the git file list on its own line after the rows while the tag that owns this key is on and
 // the key is set.
 const FILE_LIST_KEY = "gitStatus.showFileStats";
+// The ready-made looks. Each is drawn on a card at one fixed width (CARD_COLUMNS), whatever the preview's.
+const STYLES = Array.isArray(catalog.styles) ? catalog.styles : [];
+// The page's own looks (页面风格). A skin restyles the page around the HUD and nothing else: nothing in the model, the
+// preview or the copied text depends on it.
+const SKINS = skins.map((skin) => skin.id);
+const isSkin = (id) => SKINS.includes(id);
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -100,11 +107,80 @@ function draw() {
     return;
   }
   lastLines = lines;
+  // The tags sit in the folded section further down, so an empty HUD points there as well as to the styles.
+  const empty = `还是空的。${STYLES.length > 0 ? "挑下面的一套样式，或者在" : "在下面"}「自己调整」里点标签，把想看的东西加进来。`;
   preview.innerHTML = lines.length > 0
     ? shown
-    : `<span class="ln stage-empty">${anythingOn() ? "加进来的内容在这个示例状态下都不出现，换一个示例状态看看。" : "还是空的。点下面的标签，把想看的东西加进来。"}</span>`;
+    : `<span class="ln stage-empty">${anythingOn() ? "加进来的内容在这个示例状态下都不出现，换一个示例状态看看。" : empty}</span>`;
 }
 const anythingOn = () => catalog.tags.some((tag) => model.isOn(state, tag.id));
+
+// ---------- styles ----------
+
+// The lines each card drew, by style id; a card the renderer failed on has none.
+const cardLines = new Map();
+
+/** One card per style: the demo's first scenario as claude-hud draws the config in effect with that style applied. */
+function paintStyles() {
+  cardLines.clear();
+  $("#styles-body").innerHTML = STYLES.map((style) => {
+    let picture = "";
+    try {
+      const lines = renderCard(hud, model.raw(model.styled(style)), { demo, now });
+      // A span, because a button may only hold phrasing content; the stylesheet lays it out as the block a <pre> would be.
+      picture = `<span class="term style-term" aria-hidden="true">${lines.map((line) => `<span class="ln">${ansiToHtml(line)}</span>`).join("")}</span>`;
+      cardLines.set(style.id, lines);
+    } catch (error) {
+      // One style the renderer cannot draw must not take the page with it: its card stays, without a picture.
+      report(`style ${style.id}`, error);
+    }
+    return `<button type="button" class="style-card" data-style="${escapeHtml(style.id)}" aria-pressed="false"><span class="style-head"><span class="style-name">${escapeHtml(style.name)}</span><span class="style-now" aria-hidden="true">正在用</span></span><span class="style-blurb">${escapeHtml(style.blurb)}</span>${picture}</button>`;
+  }).join("");
+}
+
+/** Presses the card of the style the HUD shows now, if it shows one. */
+function markStyle() {
+  if (STYLES.length === 0) return;
+  let current = null;
+  try {
+    current = model.styleOf(state);
+  } catch (error) {
+    // Not knowing which style is on only leaves every card unpressed; the rest of the page must still update.
+    report("styleOf", error);
+  }
+  for (const card of $$("#styles-body [data-style]")) card.setAttribute("aria-pressed", String(card.dataset.style === current));
+}
+
+/** What clicking a card does: the config in effect with that style applied, nothing selected. */
+function applyStyle(id) {
+  state = model.styled(id);
+  view.selected = null;
+  view.picked = true;
+  paint();
+}
+
+/**
+ * Whether the copied text states every key the styles change, kept ones included: when the HUD is a style, or
+ * began as one the visitor picked. Someone trying a second style has the first one's values in their config,
+ * and setting a key is the only way to take one back.
+ */
+function fromStyle() {
+  if (STYLES.length === 0) return false;
+  if (view.picked) return true;
+  try {
+    return model.styleOf(state) !== null;
+  } catch {
+    // markStyle reports the error; without an answer the copy is the plain list of changes.
+    return false;
+  }
+}
+
+/** The settings the copy states although they are unchanged, as changes() lists the changed ones. */
+function keeps(list = changes()) {
+  if (!fromStyle()) return [];
+  const changed = new Set(list.map((entry) => entry.key));
+  return model.diff(state, model.stylePins()).filter(([key]) => !changed.has(key)).map(([key, value]) => ({ key, value, problem: checkValue(key, value) }));
+}
 
 // ---------- palette ----------
 
@@ -347,20 +423,52 @@ const lineOf = (entry) => `${entry.key}=${JSON.stringify(entry.value)}`;
 
 function paintTray() {
   const list = changes();
+  const kept = keeps(list).filter((entry) => !entry.problem);
   const built = anythingOn();
-  $("#tray-label").innerHTML = built ? `和${onDefaults() ? "默认设置" : "现在"}相比改了<b id="tray-n">${list.length}</b>项` : "HUD 还是空的，先加几个标签";
+  // The copy step says what the tray says; only the tray's count carries the id.
+  const count = (idAttr) => (built
+    ? `和${onDefaults() ? "默认设置" : "现在"}相比改了<b${idAttr}>${list.length}</b>项`
+    : `HUD 还是空的，先${STYLES.length > 0 ? "挑一套样式，或者" : ""}加几个标签`);
+  $("#tray-label").innerHTML = count(' id="tray-n"');
+  // Nothing to change reads better said outright than as a count of zero: the classic style on the hosted page is this.
+  $("#use-count").innerHTML = built && list.length === 0
+    ? (onDefaults() ? "这一套就是插件默认的样子" : "和你现在的设置一样")
+    : count("");
+  // Both copy buttons copy the same text, so each works exactly when the other does.
   $("#copy").disabled = !built;
-  $("#picks").innerHTML = list.length === 0
+  $("#copy-main").disabled = !built;
+  const picks = list.length === 0
     ? `<li class="none">${onDefaults() ? "和插件的默认设置没有差别。" : "和你现在的设置没有差别。"}</li>`
     : list.map((entry) => `<li><code>${escapeHtml(lineOf(entry))}</code>${entry.problem ? `<span class="bad">${escapeHtml(entry.problem)}</span>` : ""}</li>`).join("");
+  $("#picks").innerHTML = picks + (built && kept.length > 0 ? `<li class="none">复制时还会写明另外${countWord(kept.length)}项样式会动到的设置，值${keptAs()}。</li>` : "");
+  paintUseNote();
 }
+// What a kept setting keeps: the plugin's default where the page starts from the defaults, else the visitor's own value.
+const keptAs = () => (onDefaults() ? "保持默认" : "保持现在的");
 
 function exportText() {
-  const list = changes().filter((entry) => !entry.problem);
+  const all = changes();
+  const list = all.filter((entry) => !entry.problem);
+  const kept = anythingOn() ? keeps(all).filter((entry) => !entry.problem) : [];
   const start = onDefaults() ? "从插件的默认设置出发，" : "";
   const lines = [`claude-hud 选择（${list.length} 项，${start}照着这些设置，HUD 就是预览里的样子）`, ...list.map(lineOf)];
+  // No "=" in this line: whatever reads the copy tells it from a setting by that.
+  if (kept.length > 0) lines.push(`另外 ${kept.length} 项是各套样式会动到的设置，这里${keptAs()}值；以前用别的样式改过的话，请一并设回来：`, ...kept.map(lineOf));
   if (view.notes.trim()) lines.push(`备注：${view.notes.trim()}`);
   return lines.join("\n");
+}
+
+/** What the copied lines are changes against, which decides whether pasting them gives the HUD in the preview. */
+let useNote = "";
+function paintUseNote() {
+  const more = fromStyle() && anythingOn() ? "各套样式会动到的设置也一并写明，以前用过别的样式也不会留下痕迹。" : "";
+  const note = onDefaults()
+    ? `复制的是和插件默认设置相比改了的几项。${more}别的设置要是你以前自己改过，先在下面「自己调整」里<button type="button" class="link" id="use-import">贴入你的 config.json</button>，结果才会和预览一样。`
+    : `复制的是和${pasted ? "你贴入的设置" : "你现在的设置"}相比改了的几项，${more ? "没提到的设置保持原样。" + more : "没提到的设置保持原样。"}`;
+  // Drawn again only when it reads differently, so the button in it keeps the focus through other repaints.
+  if (note === useNote) return;
+  useNote = note;
+  $("#use-note").innerHTML = note;
 }
 
 // ---------- pasting a config.json ----------
@@ -412,6 +520,7 @@ function importConfig(text) {
   }
   state = model.fromCurrent();
   view.selected = null;
+  view.picked = false;
   try {
     localStorage.setItem(PASTED, JSON.stringify(raw));
   } catch {
@@ -439,6 +548,7 @@ function clearImport() {
   rebase();
   state = model.fromCurrent();
   view.selected = null;
+  view.picked = false;
   forgetPasted();
   $("#import-text").value = "";
   paintImportStatus(boot.hosted ? "已经换回插件默认设置。" : "已经换回原来的设置。");
@@ -447,8 +557,17 @@ function clearImport() {
 
 // ---------- everything together ----------
 
+// The model the cards were last drawn for. They depend on the base alone, and a new base (a config.json pasted or
+// removed) always comes with a new model, so they are drawn again only then.
+let drawnFor = null;
+
 function paint({ detail = true, whole = true } = {}) {
   draw();
+  if (drawnFor !== model) {
+    drawnFor = model;
+    paintStyles();
+  }
+  markStyle();
   paintPalette();
   paintBoard();
   if (detail) paintDetail();
@@ -460,14 +579,30 @@ function paint({ detail = true, whole = true } = {}) {
   document.body.dataset.term = view.theme;
   $("#width").value = String(view.width);
   $("#start-current").textContent = pasted ? "载入我贴入的设置" : boot.hosted ? "从插件默认设置开始" : "载入我现在的设置";
-  // The side panel sticks just below the HUD, whose height changes with what is on it.
-  document.documentElement.style.setProperty("--stage-h", `${$("#stage").offsetHeight}px`);
+  stageHeight();
   save();
 }
+// The detail panel sticks just below the HUD, and scrolling keeps what it brings into view clear of it; the HUD's
+// height changes with what is on it and with the window.
+function stageHeight() {
+  document.documentElement.style.setProperty("--stage-h", `${$("#stage").offsetHeight}px`);
+}
 
+// The HUD exactly as it is configured, as save() would write it, and the model that read it.
+let untouched = { model: null, json: null };
 function save() {
+  if (untouched.model !== model) {
+    untouched = { model, json: null };
+    try {
+      untouched.json = JSON.stringify(model.fromCurrent());
+    } catch {
+      // restore() reports this error on the next visit; until then every HUD is saved as it is.
+    }
+  }
   try {
-    localStorage.setItem(STORE, JSON.stringify({ state, view }));
+    // A HUD nobody touched is not kept: the next visit then starts from the config as it is by then. Kept, it would
+    // hold on to today's defaults after the plugin changes them, and list the difference as the visitor's changes.
+    localStorage.setItem(STORE, JSON.stringify({ state: JSON.stringify(state) === untouched.json ? null : state, view }));
   } catch {
     // Storage can be unavailable for local files; the page still works.
   }
@@ -482,7 +617,16 @@ function restore() {
     // Unreadable storage counts as nothing saved.
   }
   view = viewFrom(isObject(saved) ? saved.view : null);
-  return adopt(isObject(saved) ? saved.state : null);
+  if (isObject(saved) && isObject(saved.state)) return adopt(saved.state);
+  // A first visit, or a save with no state in it, starts from the HUD as configured now: on the hosted page that is
+  // the plugin's own look, whose style card then shows as the one in use.
+  try {
+    return model.fromCurrent();
+  } catch (error) {
+    // As with adopt: the page stays usable and the error shows.
+    report("model.fromCurrent", error);
+    return model.empty();
+  }
 }
 function adopt(saved) {
   try {
@@ -494,7 +638,7 @@ function adopt(saved) {
   }
 }
 function viewFrom(saved) {
-  const fresh = { scenario: SCENARIOS[0].id, width: 140, theme: "dark", selected: null, notes: "" };
+  const fresh = { scenario: SCENARIOS[0].id, width: 140, theme: "dark", selected: null, notes: "", tune: false, picked: false, skin: null };
   if (!isObject(saved)) return fresh;
   const widths = $$("#width option").map((option) => Number(option.value));
   return {
@@ -502,7 +646,14 @@ function viewFrom(saved) {
     width: widths.includes(saved.width) ? saved.width : fresh.width,
     theme: saved.theme === "light" ? "light" : "dark",
     selected: typeof saved.selected === "string" && model.tagById.has(saved.selected) ? saved.selected : null,
-    notes: typeof saved.notes === "string" ? saved.notes : ""
+    notes: typeof saved.notes === "string" ? saved.notes : "",
+    // Saves from before the editor was folded away have no such field, and keep it folded.
+    tune: saved.tune === true,
+    // Whether the HUD began as a style the visitor picked; see fromStyle().
+    picked: saved.picked === true,
+    // The skin the visitor picked from the list, and none until they pick: a visitor who never picked follows the
+    // default, also after the default changes. See showSkin() for the skin in effect.
+    skin: isSkin(saved.skin) ? saved.skin : null
   };
 }
 
@@ -677,21 +828,93 @@ $("#term-theme").addEventListener("click", (event) => {
 $("#start-empty").addEventListener("click", () => {
   state = model.empty();
   view.selected = null;
+  view.picked = false;
   paint();
 });
 $("#start-current").addEventListener("click", () => {
   state = model.fromCurrent();
   view.selected = null;
+  view.picked = false;
   paint();
 });
-$("#import-open").addEventListener("click", () => {
-  const panel = $("#import");
-  panel.hidden = !panel.hidden;
-  $("#import-open").setAttribute("aria-expanded", String(!panel.hidden));
-  if (!panel.hidden) $("#import-text").focus();
-});
+/** Shows or hides the box a config.json is pasted into. */
+function showImport(show) {
+  $("#import").hidden = !show;
+  $("#import-open").setAttribute("aria-expanded", String(show));
+  if (show) $("#import-text").focus();
+}
+$("#import-open").addEventListener("click", () => showImport($("#import").hidden));
 $("#import-apply").addEventListener("click", () => importConfig($("#import-text").value));
 $("#import-clear").addEventListener("click", clearImport);
+
+// ---------- events: styles and the folded editor ----------
+
+$("#styles-body").addEventListener("click", (event) => {
+  const card = event.target.closest("[data-style]");
+  if (card) applyStyle(card.dataset.style);
+});
+
+// Whether "自己调整" is open is part of the view, so it lasts across reloads. It is mirrored on <body> for the
+// stylesheet, which shows the tray only while the editor is open.
+const tune = $("#tune");
+function syncTune() {
+  view.tune = tune.open;
+  document.body.dataset.tune = tune.open ? "open" : "closed";
+}
+function openTune() {
+  tune.open = true;
+  syncTune();
+  save();
+}
+// The browser fires this after any change of `open`, the visitor's or the page's own, so it reads the element.
+tune.addEventListener("toggle", () => {
+  syncTune();
+  save();
+});
+// The copy step's note links to the paste box, which lives in the folded editor.
+$("#use-note").addEventListener("click", (event) => {
+  if (!event.target.closest("#use-import")) return;
+  openTune();
+  showImport(true);
+});
+
+// ---------- the page's look ----------
+
+/**
+ * Puts a skin on the page: on <html data-skin>, which the stylesheet styles by, and in the list that picks it.
+ * The skin in effect and view.skin can differ. view.skin is what the visitor picked from the list, and save() keeps
+ * only that; a ?skin=<id> in the address shows its skin for the visit without being picked, so it is never saved,
+ * however often the page saves for other reasons, and the visitor's own pick comes back without it.
+ */
+function showSkin(id) {
+  document.documentElement.dataset.skin = id;
+  $("#skin").value = id;
+}
+
+/** Drops ?skin= from the address once the visitor picks a skin, so that a reload shows their pick, not the address's. */
+function forgetSkinParam() {
+  try {
+    const url = new URL(location.href);
+    if (!url.searchParams.has("skin")) return;
+    url.searchParams.delete("skin");
+    history.replaceState(history.state, "", url.href);
+  } catch {
+    // An address the browser will not rewrite keeps its ?skin=, whose skin a reload then shows again.
+  }
+}
+
+$("#skin").addEventListener("change", (event) => {
+  const id = event.target.value;
+  if (!isSkin(id)) return;
+  showSkin(id);
+  view.skin = id;
+  forgetSkinParam();
+  save();
+  // Fonts, borders and padding differ between skins, and the sticky HUD's height with them: it is measured now, and
+  // again once the browser has drawn the new look.
+  stageHeight();
+  requestAnimationFrame(stageHeight);
+});
 
 // ---------- events: drag and drop on the board ----------
 
@@ -779,40 +1002,74 @@ board.addEventListener("dragend", () => {
 
 // ---------- tray ----------
 
-$("#tray-toggle").addEventListener("click", () => {
-  const open = $("#tray").classList.toggle("open");
+function showTray(open) {
+  $("#tray").classList.toggle("open", open);
   $("#tray-toggle").setAttribute("aria-expanded", String(open));
-});
-const copyButton = $("#copy");
-copyButton.addEventListener("click", async () => {
-  const text = exportText();
-  let done = false;
-  try {
-    await navigator.clipboard.writeText(text);
-    done = true;
-  } catch {
-    const scratch = document.createElement("textarea");
-    scratch.value = text;
-    document.body.append(scratch);
-    scratch.select();
-    done = document.execCommand("copy");
-    scratch.remove();
-  }
-  copyButton.textContent = done ? "已复制" : "复制失败，请展开托盘手动复制";
-  if (!done) $("#tray").classList.add("open");
-  setTimeout(() => { copyButton.textContent = "复制选择"; }, 2400);
-});
+}
+$("#tray-toggle").addEventListener("click", () => showTray(!$("#tray").classList.contains("open")));
+
+/**
+ * The tray's button and the copy step's button copy the same text. Where the browser refuses the clipboard, the
+ * tray's button opens the tray, as it always has. The copy step's button may be pressed while the tray is hidden
+ * with the editor, so it opens both, with the changes listed for copying by hand.
+ */
+function copyButton(button) {
+  const label = button.textContent;
+  button.addEventListener("click", async () => {
+    // An empty HUD has nothing to copy; a script can still send a click to a disabled button.
+    if (button.disabled) return;
+    const text = exportText();
+    let done = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      done = true;
+    } catch {
+      const scratch = document.createElement("textarea");
+      scratch.value = text;
+      document.body.append(scratch);
+      scratch.select();
+      done = document.execCommand("copy");
+      scratch.remove();
+    }
+    if (done) button.textContent = "已复制";
+    else if (button.id === "copy") {
+      button.textContent = "复制失败，请展开托盘手动复制";
+      showTray(true);
+    } else {
+      button.textContent = "复制失败，请从页面底部的托盘手动复制";
+      openTune();
+      showTray(true);
+    }
+    setTimeout(() => { button.textContent = label; }, 2400);
+  });
+}
+copyButton($("#copy"));
+copyButton($("#copy-main"));
 
 // ---------- start ----------
 
 $("#scenarios").innerHTML = SCENARIOS.map((entry) => `<button type="button" data-scenario="${escapeHtml(entry.id)}">${escapeHtml(entry.title)}</button>`).join("");
 $("#notes").value = view.notes;
+// Without styles the page has nothing to pick from, so copying becomes the first step.
+if (STYLES.length === 0) {
+  $("#styles").hidden = true;
+  for (const number of $$("#use .step-n")) number.textContent = "1";
+}
+tune.open = view.tune;
+syncTune();
+// The skin in effect is the one the script in <head> put on the page before it was first drawn: ?skin=<id>, else
+// view.skin, else the default. A page where that script never ran keeps the default its <html> was built with, and
+// an <html> naming no skin this page has gets the visitor's own pick, or the default when they never picked.
+const shownSkin = document.documentElement.dataset.skin;
+showSkin(isSkin(shownSkin) ? shownSkin : view.skin ?? DEFAULT_SKIN);
 if (pasted) {
   $("#import-text").value = JSON.stringify(pasted, null, 2);
   const problems = problemsOf(pasted);
   paintImportStatus(problems.length > 0 ? "正在用你之前贴入的设置。其中这几项 claude-hud 不会原样采用：" : "正在用你之前贴入的设置。", { problems });
 }
 paint();
+// The sticky HUD's height, which the stylesheet works from, changes with the window too.
+addEventListener("resize", stageHeight);
 window.__builder = {
   // The model is made again whenever a config.json is pasted, so this reads the current one.
   get model() {
@@ -828,7 +1085,15 @@ window.__builder = {
   exportText,
   hud: { ...hud, ...(configProblems ? { configProblems } : {}) },
   importConfig,
-  lines: () => [...lastLines]
+  lines: () => [...lastLines],
+  applyStyle,
+  // The lines a style's card drew; none for an id no card drew.
+  styleLines: (id) => [...(cardLines.get(id) ?? [])],
+  // The unchanged settings the copy states all the same, as [key, value] pairs; none unless the HUD is or began as a style.
+  keeps: () => keeps().map((entry) => [entry.key, entry.value]),
+  // The page's own look: the skin in effect, and the ids of every skin the list offers.
+  skin: () => document.documentElement.dataset.skin,
+  skins: () => [...SKINS]
 };
 // A slow start can outlast the boot check's timer; the page works now, so its warning must not stay up.
 $("#boot-fail").hidden = true;

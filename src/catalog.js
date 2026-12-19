@@ -1,17 +1,41 @@
 // Joins claude-hud's own schema (every config key, its default, what it accepts and an English description)
 // with the hand-written overlay (src/overlay.js) into the catalog the page and the model work from.
-// Pure JavaScript and plain data: the same schema and overlay always give the same catalog, and the catalog
-// survives JSON.stringify, so tests can dump and compare it.
+// Pure JavaScript and plain data: the same schema, overlay and styles always give the same catalog, and the
+// catalog survives JSON.stringify, so tests can dump and compare it.
 //
 // The schema decides what exists; the overlay only groups and words it. Anything the overlay points at that
 // the plugin no longer has is left out, and anything the plugin has that the overlay doesn't know still gets
 // a control generated from its `accepts`. Each such mismatch is recorded in `notes` for the drift report.
+// The ready-made styles (src/styles.js) are cleaned the same way: what a style names that the catalog lacks
+// is left out of that style, with a note.
 import { parseAccepts } from "./accepts.js";
 import { OVERLAY } from "./overlay.js";
+import { STYLES } from "./styles.js";
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const includes = (list, value) => list.some((item) => same(item, value));
 const show = (value) => (typeof value === "string" ? value : JSON.stringify(value));
+const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+/** A value as JSON gives it back, or undefined when JSON cannot carry it (a function, a cycle, nesting too deep). */
+function jsonValue(value) {
+  try {
+    const text = JSON.stringify(value);
+    return text === undefined ? undefined : JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+/** A short rendering of anything for a note, whatever it is. */
+function brief(value) {
+  let text;
+  try {
+    text = typeof value === "string" ? value : JSON.stringify(value);
+  } catch {
+    // Nested too deep, or a type JSON refuses.
+  }
+  text ??= typeof value;
+  return text.length > 60 ? `${text.slice(0, 59)}…` : text;
+}
 /** Text cut to `max` UTF-16 units on a character boundary, the way the plugin measures and cuts it. */
 function clip(text, max) {
   if (text.length <= max) return text;
@@ -47,7 +71,7 @@ export function holds(cond, get) {
   return true;
 }
 
-export function buildCatalog(schema, overlay = OVERLAY) {
+export function buildCatalog(schema, overlay = OVERLAY, styles = STYLES) {
   const notes = [];
   const note = (kind, where, detail) => notes.push({ kind, ...where, detail });
   const entries = new Map(schema.map((entry) => [entry.key, entry]));
@@ -382,8 +406,144 @@ export function buildCatalog(schema, overlay = OVERLAY) {
   const groups = (overlay.groups ?? []).map((group) => ({ id: group.id, title: group.title }));
   if (tags.some((tag) => tag.group === UNSORTED.id)) groups.push({ ...UNSORTED });
 
+  // ---------- ready-made styles ----------
+
+  const keys = schema.map((entry) => entry.key);
+  const cleaned = cleanStyles(styles, { keys, tags, blocks, segments, boardKeys, fileKeys });
+  notes.push(...cleaned.notes);
+  // Every style sets these, to its own value or the plugin's default, so that going from one style to another
+  // leaves nothing of the first: the look of the whole HUD, and anything some style sets. A setting no style
+  // touches keeps the value the config has.
+  const reset = new Set([
+    ...["lineLayout", "showSeparators"].filter((key) => has(key)),
+    ...colorRoles.map((role) => role.key),
+    ...barChars.map((bar) => bar.key),
+    ...cleaned.styles.flatMap((style) => Object.keys(style.set)).filter((key) => !key.startsWith("@"))
+  ]);
+  const styleKeys = keys.filter((key) => reset.has(key));
+
   return {
-    schema, keys: schema.map((entry) => entry.key), segments, segmentOrder, blocks, groups, tags, globals, unsorted,
-    colorRoles, barChars, namedColors, numberedColors, boardKeys, fileKeys, owner, notes
+    schema, keys, segments, segmentOrder, blocks, groups, tags, globals, unsorted,
+    colorRoles, barChars, namedColors, numberedColors, boardKeys, fileKeys, owner, styles: cleaned.styles, styleKeys, notes
   };
+}
+
+// ---------- ready-made styles ----------
+
+const STYLE_FIELDS = ["id", "name", "blurb", "plain", "tags", "rows", "line", "rightAlign", "set"];
+// The page puts ids into attributes and selectors, so they stay plain words.
+const STYLE_ID = /^[\w-]+$/;
+const usable = (text) => typeof text === "string" && text.trim() !== "";
+
+/**
+ * The styles made safe for one catalog, in order, each with every field present. Whatever a style names that
+ * the catalog does not have, or that a style may not write, is left out with a `stale-style` note: unknown
+ * tags, elements and first-line pieces, keys the plugin does not have, the board's keys and file paths,
+ * anything listed twice, and anything but its words on a style that stands for the plugin's defaults. A style
+ * without a usable id, name or blurb, or with the id of an earlier one, is left out whole. Values are kept as
+ * JSON gives them back; whether the plugin accepts them is for the model, which skips what it refuses.
+ * Cleaning a cleaned style changes nothing.
+ */
+export function cleanStyles(list, catalog) {
+  const notes = [];
+  const styles = [];
+  const note = (where, detail) => notes.push({ kind: "stale-style", ...where, detail });
+  if (!Array.isArray(list)) {
+    note({}, "样式表不是一个列表，一套样式也用不了。");
+    return { styles, notes };
+  }
+  const tagIds = new Set(catalog.tags.map((tag) => tag.id));
+  const blockIds = new Set(catalog.blocks.map((block) => block.id));
+  const segmentIds = new Set(catalog.segments.map((segment) => segment.id));
+  const keys = new Set(catalog.keys);
+  const board = new Set(catalog.boardKeys);
+  const files = new Set(catalog.fileKeys);
+  // A builder-only "@" choice only means something while some tag is placed by it.
+  const choices = new Set(catalog.tags.flatMap((tag) => [tag.blockWhen?.key, ...tag.options.map((option) => option.key)])
+    .filter((key) => typeof key === "string" && key.startsWith("@")));
+  const known = (id, ids) => typeof id === "string" && ids.has(id);
+
+  list.forEach((wanted, index) => {
+    const id = isObject(wanted) && typeof wanted.id === "string" && STYLE_ID.test(wanted.id) ? wanted.id : undefined;
+    if (id === undefined || !usable(wanted.name) || !usable(wanted.blurb)) {
+      note(id === undefined ? {} : { id }, `第 ${index + 1} 套样式没有可用的 id、名称或说明，整套不用。`);
+      return;
+    }
+    const say = (detail) => note({ id }, `样式「${wanted.name}」${detail}`);
+    if (styles.some((style) => style.id === id)) {
+      say(`的 id「${id}」和前面的样式重复，只保留前面那套。`);
+      return;
+    }
+    const style = { id, name: wanted.name, blurb: wanted.blurb, plain: wanted.plain === true, tags: [], rows: [], line: [], rightAlign: [], set: {} };
+    styles.push(style);
+    for (const field of Object.keys(wanted)) if (!STYLE_FIELDS.includes(field)) say(`有一个不认识的字段 ${brief(field)}，不用它。`);
+    if (wanted.plain !== undefined && typeof wanted.plain !== "boolean") say("的 plain 不是 true 或 false，当作不是插件默认的样子。");
+    if (style.plain) {
+      // The plugin's defaults are the whole style; anything else it lists could only contradict them.
+      const lists = (value) => value !== undefined && !(Array.isArray(value) && value.length === 0) && !(isObject(value) && Object.keys(value).length === 0);
+      for (const field of ["tags", "rows", "line", "rightAlign", "set"]) if (lists(wanted[field])) say(`就是插件默认的样子，不该再写 ${field}，这部分不用。`);
+      return;
+    }
+
+    const listOf = (field) => {
+      if (wanted[field] === undefined) return [];
+      if (Array.isArray(wanted[field])) return wanted[field];
+      say(`的 ${field} 不是列表，这部分不用。`);
+      return [];
+    };
+    for (const tagId of listOf("tags")) {
+      if (!known(tagId, tagIds)) say(`用到的标签「${brief(tagId)}」插件里已经没有了，先不加它。`);
+      else if (style.tags.includes(tagId)) say(`把标签「${tagId}」写了两次，只算一次。`);
+      else style.tags.push(tagId);
+    }
+    const listed = new Set();
+    for (const row of listOf("rows")) {
+      if (!Array.isArray(row)) {
+        say("的 rows 里有一行不是列表，这一行不用。");
+        continue;
+      }
+      const kept = [];
+      for (const blockId of row) {
+        if (!known(blockId, blockIds)) say(`排了元素「${brief(blockId)}」，插件已经没有这个元素。`);
+        else if (listed.has(blockId)) say(`把元素「${blockId}」排了两次，只保留第一次。`);
+        else {
+          listed.add(blockId);
+          kept.push(blockId);
+        }
+      }
+      if (kept.length > 0) style.rows.push(kept);
+    }
+    for (const segmentId of listOf("line")) {
+      if (!known(segmentId, segmentIds)) say(`排了第一行的「${brief(segmentId)}」段，插件已经没有这一段。`);
+      else if (style.line.includes(segmentId)) say(`把第一行的「${segmentId}」段排了两次，只保留第一次。`);
+      else style.line.push(segmentId);
+    }
+    for (const blockId of listOf("rightAlign")) {
+      if (!known(blockId, blockIds)) say(`让元素「${brief(blockId)}」靠右，插件已经没有这个元素。`);
+      else if (style.rightAlign.includes(blockId)) say(`让元素「${blockId}」靠右写了两次，只算一次。`);
+      else style.rightAlign.push(blockId);
+    }
+
+    if (wanted.set !== undefined && !isObject(wanted.set)) say("的 set 不是一组设置，这部分不用。");
+    for (const [key, value] of Object.entries(isObject(wanted.set) ? wanted.set : {})) {
+      if (key.startsWith("@") ? !choices.has(key) : !keys.has(key)) {
+        say(key.startsWith("@") ? `设置了 ${key}，已经没有标签用到这个选择。` : `设置了 ${key}，插件已经没有这个设置。`);
+        continue;
+      }
+      // The board writes the order keys from the rows and pieces, and file paths are never part of the page.
+      if (board.has(key)) {
+        say(`直接设置了 ${key}，这一项由版面决定，样式要用 rows、line 和 rightAlign 来写。`);
+        continue;
+      }
+      if (files.has(key)) {
+        say(`设置了文件路径 ${key}，样式不写文件路径。`);
+        continue;
+      }
+      const kept = jsonValue(value);
+      if (kept === undefined) say(`给 ${key} 的取值没法写进设置，不用它。`);
+      // Keys named like object members are keys like any other.
+      else Object.defineProperty(style.set, key, { value: kept, enumerable: true, writable: true, configurable: true });
+    }
+  });
+  return { styles, notes };
 }

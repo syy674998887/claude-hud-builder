@@ -17,7 +17,8 @@ import { configPath as findConfig, overridePath, pluginRoot as findPlugin, readC
 import { escapeHtml } from "./src/ansi.js";
 import { buildCatalog, schemaFrom } from "./src/catalog.js";
 import { createModel } from "./src/model.js";
-import { makeDemo, renderHud, SCENARIOS } from "./src/sim.js";
+import { makeDemo, renderCard, renderHud, SCENARIOS } from "./src/sim.js";
+import { DEFAULT_SKIN, ROOT_SKIN, skins as pageSkins } from "./src/skins.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const UPSTREAM_REPO = "https://github.com/jarrodwatts/claude-hud";
@@ -197,6 +198,23 @@ try {
   // "Start from my current config" must show no changes; if it does, the page misreads this config.
   const changed = model.diff(current).map(([key]) => key);
   if (changed.length > 0) console.warn(`warning: the page will list ${changed.length} changes before anything is touched: ${changed.join(", ")}`);
+  // A style the renderer cannot draw only loses the picture on its card, so it is a warning, not a failure.
+  for (const style of catalog.styles ?? []) {
+    try {
+      const lines = renderCard(hud, model.raw(model.styled(style)), { demo, now });
+      if (!Array.isArray(lines) || !lines.every((line) => typeof line === "string")) throw new Error("renderLines() gave no list of lines");
+    } catch (error) {
+      console.warn(`warning: the style ${style.id} cannot be drawn on the demo session, so its card on the page shows no picture: ${error.message}`);
+    }
+  }
+  // The page asks which style the HUD shows after every change; failing that only leaves every card unpressed.
+  if ((catalog.styles ?? []).length > 0) {
+    try {
+      model.styleOf(current);
+    } catch (error) {
+      console.warn(`warning: the page cannot tell which style the HUD shows, so no style card will show as in use: ${error.message}`);
+    }
+  }
 } catch (error) {
   fail(`the page's model or claude-hud's renderer fails on the demo session:\n${error.stack}`);
 }
@@ -348,9 +366,238 @@ const noShim = [...shimsUsed].filter((name) => !SHIMS[name]);
 if (noShim.length > 0) fail(`the renderer imports node:${noShim.join(", node:")}, which has no browser stand-in in build.mjs`);
 const shimModules = Object.fromEntries([...shimsUsed].sort().map((name) => [`shim/${name}`, dataUrl(SHIMS[name])]));
 
+// ---------- the page's own looks (页面风格) ----------
+
+// src/skins.js lists the skins. One, ROOT_SKIN, is the page as src/builder.css draws it (the tokens in its :root
+// block); every other one is src/skins/<id>.css, which gives those tokens other values under html[data-skin="<id>"] and goes
+// into the page's stylesheet after builder.css, in the list's order. A skin restyles the page around the HUD and
+// never the HUD, and all of them share one <style>, so a file that reaches past its own skin, or leaves a comment,
+// string, bracket or block open and so swallows whatever follows it, stops the build. test/invariants.test.mjs holds
+// every skin to all of its rules; the build holds it to those a glance at the text shows.
+
+/**
+ * The outline of a stylesheet: every rule with what stands before its { and the @media / @supports around it, every
+ * statement that ends in ;, and the declarations of each style rule, read the way a browser reads them (comments
+ * dropped, strings and url() kept whole, ( ) and [ ] kept together), with what is wrong with the text itself.
+ */
+function cssOutline(text) {
+  const problems = [];
+  const rules = [];
+  const breaks = [...text.matchAll(/\n/g)].map((match) => match.index);
+  const lineOf = (index) => breaks.filter((position) => position < index).length + 1;
+  const urlOpen = /url\(\s*(?=[^\s"')])/iy;
+  let at = 0;
+  // Reads up to the first of `stops` outside comments, strings, url(), ( ) and [ ]; comments come back as a space.
+  function scan(stops) {
+    let out = "";
+    let first = -1;
+    let depth = 0;
+    const keep = (end) => {
+      if (first < 0 && /\S/.test(text.slice(at, end))) first = at;
+      out += text.slice(at, end);
+      at = end;
+    };
+    while (at < text.length) {
+      const char = text[at];
+      urlOpen.lastIndex = at;
+      if (char === "/" && text[at + 1] === "*") {
+        const end = text.indexOf("*/", at + 2);
+        if (end < 0) {
+          problems.push(`line ${lineOf(at)}: a comment that is never closed`);
+          at = text.length;
+          break;
+        }
+        out += " ";
+        at = end + 2;
+      } else if (char === '"' || char === "'") {
+        let end = at + 1;
+        while (end < text.length && text[end] !== char && text[end] !== "\n") end += text[end] === "\\" ? 2 : 1;
+        if (text[end] !== char) problems.push(`line ${lineOf(at)}: a string that is never closed`);
+        keep(Math.min(end + 1, text.length));
+      } else if (!/[\w-]/.test(text[at - 1] ?? "") && urlOpen.test(text)) {
+        const end = text.indexOf(")", at);
+        if (end < 0) problems.push(`line ${lineOf(at)}: a url( that is never closed`);
+        keep(end < 0 ? text.length : end + 1);
+      } else if (depth === 0 && stops.includes(char)) {
+        return { text: out, stop: char, line: lineOf(first < 0 ? at : first) };
+      } else {
+        if (char === "(" || char === "[") depth += 1;
+        else if ((char === ")" || char === "]") && depth > 0) depth -= 1;
+        keep(at + 1);
+      }
+    }
+    if (depth > 0) problems.push(`line ${lineOf(first < 0 ? at : first)}: a ( or [ that is never closed`);
+    return { text: out, stop: "", line: lineOf(first < 0 ? at : first) };
+  }
+  // Skips the rest of a block whose { has just been read.
+  function skip(line) {
+    for (let depth = 1; depth > 0;) {
+      const { stop } = scan("{}");
+      if (stop === "") {
+        problems.push(`line ${line}: a block that is never closed`);
+        return;
+      }
+      at += 1;
+      depth += stop === "{" ? 1 : -1;
+    }
+  }
+  // The declarations of a style rule whose { has just been read, up to its }.
+  function declarations(line) {
+    const found = [];
+    for (;;) {
+      const piece = scan("{};");
+      const words = piece.text.replace(/\s+/g, " ").trim();
+      if (piece.stop === "{") {
+        problems.push(`line ${piece.line}: a rule nested inside another rule ("${words}")`);
+        at += 1;
+        skip(piece.line);
+        continue;
+      }
+      if (words !== "") {
+        const colon = words.indexOf(":");
+        if (colon <= 0) problems.push(`line ${piece.line}: "${words}" is not a declaration`);
+        else found.push({ name: words.slice(0, colon).trim(), value: words.slice(colon + 1).trim(), line: piece.line });
+      }
+      if (piece.stop === "") {
+        problems.push(`line ${line}: a rule that is never closed`);
+        return found;
+      }
+      at += 1;
+      if (piece.stop === "}") return found;
+    }
+  }
+  // The rules of the sheet, or of an @media / @supports block, up to its } or the end.
+  function list(within) {
+    for (;;) {
+      const piece = scan("{};");
+      const prelude = piece.text.replace(/\s+/g, " ").trim();
+      if (piece.stop === "") {
+        if (prelude !== "") problems.push(`line ${piece.line}: "${prelude}" ends the file with no { } after it`);
+        if (within.length > 0) problems.push(`the block of ${within.at(-1)} is never closed`);
+        return;
+      }
+      at += 1;
+      if (piece.stop === "}") {
+        if (prelude !== "") problems.push(`line ${piece.line}: "${prelude}" stands before a } with no { of its own`);
+        if (within.length > 0) return;
+        problems.push(`line ${piece.line}: a } that closes nothing`);
+      } else if (piece.stop === ";") {
+        if (prelude !== "") rules.push({ kind: "statement", prelude, within, line: piece.line });
+      } else if (/^@(?:media|supports)\b/i.test(prelude)) {
+        list([...within, prelude]);
+      } else if (prelude.startsWith("@")) {
+        rules.push({ kind: "at-rule", prelude, within, line: piece.line });
+        skip(piece.line);
+      } else {
+        rules.push({ kind: "rule", prelude, within, line: piece.line, declarations: declarations(piece.line) });
+      }
+    }
+  }
+  list([]);
+  return { rules, problems };
+}
+
+/** A selector list split at its own commas, not at those inside ( ), [ ] or a string. */
+function selectorsOf(prelude) {
+  const found = [];
+  let depth = 0;
+  let quote = null;
+  let start = 0;
+  for (let index = 0; index < prelude.length; index += 1) {
+    const char = prelude[index];
+    if (quote) {
+      if (char === "\\") index += 1;
+      else if (char === quote) quote = null;
+    } else if (char === '"' || char === "'") quote = char;
+    else if (char === "(" || char === "[") depth += 1;
+    else if (char === ")" || char === "]") depth -= 1;
+    else if (char === "," && depth === 0) {
+      found.push(prelude.slice(start, index).trim());
+      start = index + 1;
+    }
+  }
+  found.push(prelude.slice(start).trim());
+  return found;
+}
+
+/** What a value would load: the target of each url(), and each string inside an image-set() or src(). */
+function loads(value) {
+  const found = [...value.matchAll(/(?<![\w-])url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s)"']*))/gi)].map((match) => match[1] ?? match[2] ?? match[3]);
+  for (const call of value.matchAll(/(?<![\w-])(?:-webkit-)?(?:image-set|src)\(/gi)) {
+    let end = call.index + call[0].length;
+    for (let depth = 1; end < value.length && depth > 0; end += 1) depth += value[end] === "(" ? 1 : value[end] === ")" ? -1 : 0;
+    for (const string of value.slice(call.index + call[0].length, end).matchAll(/"([^"]*)"|'([^']*)'/g)) found.push(string[1] ?? string[2]);
+  }
+  return found;
+}
+
+/** What keeps src/skins/<id>.css from going into the page as it is; none when it may. */
+function skinProblems(id, text) {
+  const head = `html[data-skin="${id}"]`;
+  const { rules, problems } = cssOutline(text);
+  // The page's stylesheet is the raw text of a <style> element, which the first </style anywhere ends, comments too.
+  if (/<\/style/i.test(text)) problems.push("it holds </style, which would end the page's <style> element there");
+  for (const rule of rules) {
+    const where = `line ${rule.line}`;
+    if (rule.kind === "statement") {
+      problems.push(/^@import\b/i.test(rule.prelude) ? `${where}: @import, which would load a stylesheet from elsewhere` : `${where}: "${rule.prelude}" is not a rule; a skin holds rules only, inside @media and @supports at most`);
+      continue;
+    }
+    if (rule.kind === "at-rule") {
+      problems.push(`${where}: ${rule.prelude.split(/[\s({]/)[0]} is not allowed; a skin holds rules only, inside @media and @supports at most`);
+      continue;
+    }
+    const strays = selectorsOf(rule.prelude).filter((selector) => !selector.startsWith(head));
+    if (strays.length > 0) problems.push(`${where}: the selector ${strays.map((selector) => `"${selector}"`).join(", ")}${rule.within.length > 0 ? ` (inside ${rule.within.join(" and ")})` : ""} does not start with ${head}, so it would reach beyond this skin`);
+    for (const { name, value, line } of rule.declarations) {
+      if (name.startsWith("--t-")) problems.push(`line ${line}: it sets ${name}, one of the terminal's colours, which belong to the HUD`);
+      if (/!\s*important/i.test(value)) problems.push(`line ${line}: ${name} is !important`);
+      for (const target of loads(value)) {
+        if (!/^data:/i.test(target.trim())) problems.push(`line ${line}: ${name} loads ${JSON.stringify(target.length > 80 ? `${target.slice(0, 80)}…` : target)}; a skin loads nothing but a small data: image`);
+      }
+    }
+  }
+  return problems;
+}
+
+const skinIds = Array.isArray(pageSkins) ? pageSkins.map((skin) => skin?.id) : [];
+const badIds = skinIds.filter((id, index) => typeof id !== "string" || !/^[a-z]+$/.test(id) || skinIds.indexOf(id) !== index);
+if (skinIds.length === 0 || badIds.length > 0) fail(`src/skins.js must list the skins, each with an id of lowercase letters that no other skin has${badIds.length > 0 ? `; these are not: ${badIds.map((id) => JSON.stringify(id)).join(", ")}` : ""}`);
+if (!skinIds.includes(DEFAULT_SKIN)) fail(`DEFAULT_SKIN in src/skins.js is ${JSON.stringify(DEFAULT_SKIN)}, which its list of skins does not name`);
+if (!skinIds.includes(ROOT_SKIN)) fail(`ROOT_SKIN in src/skins.js is ${JSON.stringify(ROOT_SKIN)}, which its list of skins does not name`);
+const nameless = pageSkins.filter((skin) => typeof skin.name !== "string" || skin.name.trim() === "").map((skin) => skin.id);
+if (nameless.length > 0) fail(`these skins in src/skins.js have no name to show in the page's list: ${nameless.join(", ")}`);
+const skinDir = path.join(HERE, "src", "skins");
+const skinFiles = skinIds.filter((id) => id !== ROOT_SKIN).map((id) => ({ id, name: `${id}.css`, file: path.join(skinDir, `${id}.css`) }));
+const skinTrouble = [];
+// Hidden files (.DS_Store, an editor's swap file) are no skins, and the build never reads them.
+const strayFiles = (fs.existsSync(skinDir) ? fs.readdirSync(skinDir) : []).filter((name) => !name.startsWith(".") && !skinFiles.some((skin) => skin.name === name));
+for (const name of strayFiles) {
+  skinTrouble.push(`src/skins/${name} is no skin in src/skins.js${name === `${ROOT_SKIN}.css` ? ` (${ROOT_SKIN} is the :root block of src/builder.css and has no file)` : ""}: list the skin in src/skins.js, or remove the file`);
+}
+const skinSheets = [];
+for (const { id, name, file } of skinFiles) {
+  if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) {
+    skinTrouble.push(`src/skins.js lists the skin ${id}, but there is no src/skins/${name}`);
+    continue;
+  }
+  const text = fs.readFileSync(file, "utf8");
+  for (const problem of skinProblems(id, text)) skinTrouble.push(`src/skins/${name}, ${problem}`);
+  skinSheets.push({ id, name, text });
+}
+if (skinTrouble.length > 0) fail(`the page's skins break their rules (see 页面风格 in README.md):\n  ${skinTrouble.join("\n  ")}`);
+
+// The script that picks the look before the page is drawn reads the skin saved with the view, from the very
+// localStorage entry src/app.js keeps its work in.
+const storeKey = /^const STORE = ("[^"\\\n]+");/m.exec(fs.readFileSync(path.join(HERE, "src", "app.js"), "utf8"))?.[1];
+if (!storeKey) fail('src/app.js no longer declares its storage entry as const STORE = "<name>"; the script that picks the page\'s look before it is drawn must read the same entry');
+
 // ---------- the page ----------
 
-const css = fs.readFileSync(path.join(HERE, "src", "builder.css"), "utf8");
+const css = [
+  fs.readFileSync(path.join(HERE, "src", "builder.css"), "utf8"),
+  ...skinSheets.map(({ id, name, text }) => `/* ---- 页面风格 ${id}: src/skins/${name} ---- */\n${text}`)
+].join("\n");
 // Data inside a <script> must not be able to close the script or start a comment, whatever text upstream ships;
 // U+2028 and U+2029 end a line in older script parsers.
 const inline = (value) => JSON.stringify(value)
@@ -370,8 +617,22 @@ const aboutHtml = [
   `<a href="${UPSTREAM_REPO}">claude-hud 的源代码</a>`
 ].join('<span class="sep">·</span>');
 
+// Picks the page's look before anything of it is drawn: the skin ?skin=<id> names, for this visit; else the one saved
+// with the view (src/app.js keeps it at view.skin); else the default. src/app.js reads the choice from <html data-skin>.
+const skinScript = `(() => {
+  const skins = ${inline(skinIds)};
+  let skin = null;
+  try {
+    skin = new URLSearchParams(location.search).get("skin");
+    if (!skins.includes(skin)) skin = JSON.parse(localStorage.getItem(${inline(JSON.parse(storeKey))}) || "null")?.view?.skin;
+  } catch {
+    // Storage can be unavailable (some browsers keep it from local files), or hold what is not JSON: the default stays.
+  }
+  document.documentElement.dataset.skin = skins.includes(skin) ? skin : ${inline(DEFAULT_SKIN)};
+})();`;
+
 const html = `<!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-skin="${DEFAULT_SKIN}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -389,32 +650,25 @@ window.process = { env: {}, platform: "darwin", stdout: {}, stderr: { write() {}
 window.Buffer = { alloc: () => new Uint8Array(0) };
 window.HUD_BUILDER = ${inline(boot)};
 </script>
+<script id="skin-pick">
+${skinScript}
+</script>
 <script type="importmap">
 ${inline({ imports: { ...shimModules, ...hudModules, ...appModules } })}
 </script>
 </head>
-<body data-term="dark">
+<body data-term="dark" data-tune="closed">
 <div class="app">
 <p class="boot-fail" id="boot-fail" hidden>这个浏览器没能运行页面里内置的渲染代码，所以下面是空的。请换用 Chrome 打开这个${hosted ? "页面" : "文件"}。<span id="boot-why"></span></p>
 <header class="top">
 <h1>搭一条你的 HUD</h1>
-<div class="top-actions">
-<button type="button" class="plain-btn" id="start-current">${hosted ? "从插件默认设置开始" : "载入我现在的设置"}</button>
-<button type="button" class="plain-btn" id="start-empty">清空重来</button>
-<button type="button" class="plain-btn" id="import-open" aria-expanded="false" aria-controls="import">贴入我的 config.json</button>
-</div>
+<label class="ctl skin-ctl">页面风格<select id="skin">${pageSkins.map((skin) => `<option value="${skin.id}">${escapeHtml(skin.name)}</option>`).join("")}</select></label>
 </header>
-<p class="lede">从空白开始：点标签把内容加进来，上面的 HUD 立刻跟着变；点已经加进来的标签可以换写法，位置在「排版」里拖。预览由 claude-hud ${escapeHtml(version)} 自己的渲染代码画出，会话内容是虚构的示例。</p>
-${hosted ? '<p class="hosted-note" id="hosted-note">这是放在网上的版本，读不到你电脑上的 HUD 设置，所以拿插件的默认设置当「现在」。想从你自己的设置改起，点「贴入我的 config.json」，把文件内容贴进来。</p>\n' : ""}<section class="import" id="import" aria-label="贴入 config.json" hidden>
-<label class="import-title" for="import-text">config.json 的内容</label>
-<p class="hint">文件通常在 ~/.claude/plugins/claude-hud/config.json。贴进来的内容只留在这个浏览器里，不会上传到任何地方。</p>
-<textarea id="import-text" rows="7" spellcheck="false" autocomplete="off" placeholder='{ "lineLayout": "expanded", "display": { "showTools": true } }'></textarea>
-<div class="import-actions">
-<button type="button" class="plain-btn" id="import-apply">用这份设置</button>
-<button type="button" class="plain-btn" id="import-clear" hidden>${hosted ? "换回插件默认设置" : "换回原来的设置"}</button>
-</div>
-<div class="import-status" id="import-status" role="status"></div>
-</section>
+<script>
+// The list shows the look picked in <head> from the first time it is drawn; src/app.js takes it over when it starts.
+document.getElementById("skin").value = document.documentElement.dataset.skin;
+</script>
+<p class="lede">${(catalog.styles ?? []).length > 0 ? "挑一套喜欢的样式" : "把想看的东西加进来"}，复制，贴进 Claude Code 就能用。预览由 claude-hud ${escapeHtml(version)} 自己的渲染代码画出，会话内容是虚构的示例。</p>
 
 <section class="stage" id="stage" aria-label="HUD 预览">
 <div class="stage-bar">
@@ -426,10 +680,47 @@ ${hosted ? '<p class="hosted-note" id="hosted-note">这是放在网上的版本�
 <p class="stage-note" id="scenario-note"></p>
 </section>
 
+<section class="step" id="styles">
+<h2><span class="step-n">1</span>选一套样式</h2>
+<p class="hint">点一下，上面的预览就换成这一套。每张小图都是 claude-hud 自己画的。配色是照深色终端调的，浅色终端上有几套会偏淡，可以把上面的终端底色换成浅色先看看。</p>
+<div id="styles-body"></div>
+</section>
+
+<section class="step" id="use">
+<h2><span class="step-n">2</span>复制，贴进 Claude Code</h2>
+<div class="use-copy">
+<button type="button" class="primary-btn" id="copy-main">复制这套设置</button>
+<span class="use-count" id="use-count"></span>
+</div>
+<ol class="how">
+<li>点「复制这套设置」。</li>
+<li>在 Claude Code 里输入 <code>/hud</code>，后面贴上复制的内容，回车。</li>
+<li>Claude 会先给你看预览，等你同意再保存。想退回去，再输入 <code>/hud</code>，让它撤销刚才的改动。</li>
+</ol>
+<p class="hint" id="use-note"></p>
+</section>
+
+<details class="step" id="tune">
+<summary><span class="step-t">想再改改？自己调整</span><span class="hint">加减内容、换位置、换颜色。不改也可以。</span></summary>
+<div class="tune-actions">
+<button type="button" class="plain-btn" id="start-current">${hosted ? "从插件默认设置开始" : "载入我现在的设置"}</button>
+<button type="button" class="plain-btn" id="start-empty">清空重来</button>
+<button type="button" class="plain-btn" id="import-open" aria-expanded="false" aria-controls="import">贴入我的 config.json</button>
+</div>
+${hosted ? '<p class="hosted-note" id="hosted-note">这是放在网上的版本，读不到你电脑上的 HUD 设置，所以拿插件的默认设置当「现在」。想从你自己的设置改起，点「贴入我的 config.json」，把文件内容贴进来。</p>\n' : ""}<section class="import" id="import" aria-label="贴入 config.json" hidden>
+<label class="import-title" for="import-text">config.json 的内容</label>
+<p class="hint">文件通常在 ~/.claude/plugins/claude-hud/config.json。贴进来的内容只留在这个浏览器里，不会上传到任何地方。</p>
+<textarea id="import-text" rows="7" spellcheck="false" autocomplete="off" placeholder='{ "lineLayout": "expanded", "display": { "showTools": true } }'></textarea>
+<div class="import-actions">
+<button type="button" class="plain-btn" id="import-apply">用这份设置</button>
+<button type="button" class="plain-btn" id="import-clear" hidden>${hosted ? "换回插件默认设置" : "换回原来的设置"}</button>
+</div>
+<div class="import-status" id="import-status" role="status"></div>
+</section>
 <div class="work">
 <section id="palette">
 <h2>标签</h2>
-<p class="hint">点一下加进 HUD。已经加进来的会变黄：再点是选中它，点 × 是拿掉。</p>
+<p class="hint">点一下加进 HUD。已经加进来的会高亮：再点是选中它，点 × 是拿掉。</p>
 <div id="palette-body"></div>
 </section>
 <section id="board">
@@ -447,6 +738,7 @@ ${hosted ? '<p class="hosted-note" id="hosted-note">这是放在网上的版本�
 <p class="hint">不属于某一个标签的设置：布局、语言、分隔线、宽度和颜色。</p>
 <div id="whole-body"></div>
 </section>
+</details>
 <footer class="about" id="about">${aboutHtml}</footer>
 </div>
 
@@ -488,7 +780,8 @@ if (hosted) {
 console.log(`claude-hud ${version}${upstreamInfo.commit ? ` at ${upstreamInfo.commit.slice(0, 12)}` : ""}${upstreamInfo.date ? ` (${upstreamInfo.date})` : ""}`);
 console.log(`renderer modules packed: ${Object.keys(hudModules).length}; page modules: ${Object.keys(appModules).length}; stand-ins: ${Object.keys(shimModules).join(", ")}`);
 const noteKinds = Object.entries(Object.groupBy(catalog.notes ?? [], (note) => note.kind)).map(([kind, list]) => `${kind} ${list.length}`);
-console.log(`config keys: ${allKeys.length}; tags: ${catalog.tags.length}; unsorted keys: ${catalog.unsorted.length}; catalog notes: ${noteKinds.join(", ") || "none"}`);
+console.log(`config keys: ${allKeys.length}; tags: ${catalog.tags.length}; styles: ${catalog.styles?.length ?? 0}; unsorted keys: ${catalog.unsorted.length}; catalog notes: ${noteKinds.join(", ") || "none"}`);
+console.log(`page skins: ${skinIds.length} (${ROOT_SKIN} from src/builder.css${skinSheets.length > 0 ? `; ${skinSheets.map(({ id }) => id).join(", ")} from src/skins/` : ""}); a first visit gets ${DEFAULT_SKIN}`);
 if (!hosted) console.log(`terminal columns from the last real render: ${columns ?? "unknown"}`);
 // The page starts from config.json alone. Keys set in claude-hud.json win over it in the real HUD.
 if (!hosted && configArg === undefined && fs.existsSync(overridePath())) {

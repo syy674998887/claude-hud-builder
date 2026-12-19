@@ -3,6 +3,8 @@
 // overlay entries the plugin no longer backs, ...). On top of that the demo is drawn with the plugin's real
 // renderer to find tags that never draw anything, fields of the plugin's RenderContext that the demo does not
 // fill (or fills although the plugin dropped them), and first-line pieces the catalog orders unlike the renderer.
+// The ready-made styles are applied as well, to find values the plugin no longer takes and styles that draw
+// the same as another one.
 //
 // Usage: node scripts/drift.mjs [--plugin DIR] [--json FILE] [--md FILE] [--fail-on-drift]
 // The plugin folder defaults to $CLAUDE_HUD_DIR, then to the installed plugin. The exit code is 0, or 3 with
@@ -14,7 +16,7 @@ import { pluginRoot } from "../paths.mjs";
 import { stripAnsi } from "../src/ansi.js";
 import { buildCatalog, schemaFrom } from "../src/catalog.js";
 import { createModel } from "../src/model.js";
-import { makeDemo, renderContext, renderHud, SCENARIOS } from "../src/sim.js";
+import { makeDemo, renderCard, renderContext, renderHud, SCENARIOS } from "../src/sim.js";
 
 const USAGE = "usage: node scripts/drift.mjs [--plugin DIR] [--json FILE] [--md FILE] [--fail-on-drift]";
 
@@ -230,6 +232,42 @@ function drawnOrder(state, raw, view) {
   return order;
 }
 
+// ---------- stale-style and twin-style ----------
+
+// What a style names that the plugin no longer has is already in the catalog's notes. A value the plugin no
+// longer takes only shows when the style is applied, which leaves it out.
+const shown = (value) => (typeof value === "string" ? value : JSON.stringify(value) ?? String(value));
+for (const style of catalog.styles) {
+  for (const { key, value } of model.styleSkips(style)) {
+    items.push({
+      kind: "stale-style", id: style.id,
+      detail: key.startsWith("@")
+        ? `样式「${style.name}」把 ${key} 设成 ${shown(value)}，页面已经没有这个选择，套用时跳过了这一项。`
+        : `样式「${style.name}」把 ${key} 设成 ${shown(value)}，插件已经不接受这个取值，套用时跳过了这一项。`
+    });
+  }
+}
+// Two styles that draw the same are one look offered twice. A visitor chooses by the cards, so two styles
+// whose cards alone are the same count too, even where another scenario or width would tell them apart.
+const looks = catalog.styles.map((style) => drawAll(model.styled(style)));
+const cards = catalog.styles.map((style) => renderCard(hud, model.raw(model.styled(style)), { demo, now: NOW }));
+catalog.styles.forEach((style, index) => {
+  const earlier = catalog.styles.slice(0, index);
+  const twin = earlier.find((other, at) => same(looks[at], looks[index]));
+  const sameCard = twin ? undefined : earlier.find((other, at) => same(cards[at], cards[index]));
+  if (twin) {
+    items.push({
+      kind: "twin-style", id: style.id,
+      detail: `样式「${style.name}」和「${twin.name}」在所有演示场景里画出来都一样，页面上会是两张一样的卡片。`
+    });
+  } else if (sameCard) {
+    items.push({
+      kind: "twin-style", id: style.id,
+      detail: `样式「${style.name}」和「${sameCard.name}」在卡片上画出来一样，访客光看卡片分不出这两套。`
+    });
+  }
+});
+
 // ---------- the report ----------
 
 const HEADINGS = {
@@ -243,7 +281,9 @@ const HEADINGS = {
   "silent-tag": "在所有演示场景里都画不出东西的标签",
   "reaches-elsewhere": "开关会影响别处、覆盖层还没标出来的标签",
   "render-context": "演示数据和插件的 RenderContext 对不上",
-  "segment-mismatch": "第一行片段的默认顺序和插件不一致"
+  "segment-mismatch": "第一行片段的默认顺序和插件不一致",
+  "stale-style": "现成样式用到了插件已经没有或不再接受的东西",
+  "twin-style": "画出来完全一样的两套现成样式"
 };
 const version = (() => {
   for (const file of [".claude-plugin/plugin.json", "package.json"]) {

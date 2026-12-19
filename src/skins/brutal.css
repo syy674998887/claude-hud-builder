@@ -1,0 +1,131 @@
+/* 粗野: neo-brutalism. A warm cream page, white sheets, pure black 2px borders (3px on cards and panels), hard
+   offset shadows with no blur, square corners, heavy sans headings, and flat loud colours with black text on them:
+   pink for what is in use and the main buttons, electric blue for the step numbers and the focus ring. */
+html[data-skin="brutal"] {
+  color-scheme: light;
+  --paper: #fdf0cf;
+  --sheet: #ffffff;
+  --field: #ffffff;
+  --ink: #111111;
+  --on-ink: #ffffff;
+  --slate: #4d4639;
+  --line: #111111;
+  --marker: #ff6fb5;
+  --marker-ink: #111111;
+  --warn: #b3200e;
+  --tray: #111111;
+  --on-tray: #ffffff;
+  --page-bg: var(--paper);
+  --sheet-bg: var(--sheet);
+  --stage-bg: var(--paper);
+  --hover: #ffe0ee;
+  --focus: #2f55ff;
+  --marker-wash: rgba(255, 111, 181, 0.22);
+  --term-edge: transparent;
+  --tray-soft: rgba(255, 255, 255, 0.8);
+  --tray-line: #ffffff;
+  --tray-rule: rgba(255, 255, 255, 0.4);
+  --tray-rule-soft: rgba(255, 255, 255, 0.2);
+  --body: "Helvetica Neue", Helvetica, Arial, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --head: "Helvetica Neue", Helvetica, Arial, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --head-weight: 800;
+  --bw: 2px;
+  --rule-w: 3px;
+  --r-xs: 0;
+  --r-s: 0;
+  --r-m: 0;
+  --r-pill: 0;
+  --shadow-card: 5px 5px 0 0 #111111;
+  --shadow-btn: 3px 3px 0 0 #111111;
+}
+
+/* ---- type ---- */
+html[data-skin="brutal"] .top h1 { letter-spacing: 0; background: linear-gradient(transparent 58%, var(--marker) 58%, var(--marker) 90%, transparent 90%); }
+html[data-skin="brutal"] .step-n { border: var(--bw) solid var(--ink); border-radius: 0; background: #2f55ff; color: #ffffff; font-weight: 800; box-shadow: 2px 2px 0 0 var(--ink); }
+html[data-skin="brutal"] .sub { font-family: var(--head); font-weight: var(--head-weight); }
+html[data-skin="brutal"] :focus-visible { outline-width: 3px; }
+
+/* ---- the live HUD ---- */
+html[data-skin="brutal"] .stage { border-bottom-width: 3px; }
+html[data-skin="brutal"] .stage-bar { color: var(--ink); font-weight: 600; }
+html[data-skin="brutal"] .seg { box-shadow: var(--shadow-btn); }
+html[data-skin="brutal"] .seg button { background: var(--sheet); color: var(--ink); font-weight: 600; }
+html[data-skin="brutal"] .seg button[aria-pressed="true"] { background: var(--ink); color: var(--on-ink); }
+html[data-skin="brutal"] .seg button:not([aria-pressed="true"]):hover { background: var(--hover); }
+html[data-skin="brutal"] .stage select, html[data-skin="brutal"] .skin-ctl select { background: var(--field); font-weight: 600; box-shadow: var(--shadow-btn); }
+html[data-skin="brutal"] .skin-ctl { color: var(--ink); font-weight: 600; }
+/* The HUD sits in a black frame with its own hard shadow; the note under it steps down to clear the shadow. */
+html[data-skin="brutal"] .stage .term { border-radius: 0; box-shadow: inset 0 0 0 3px var(--ink), 6px 6px 0 0 var(--ink); }
+html[data-skin="brutal"] .stage-note { margin-top: 14px; }
+
+/* ---- step 1: the style cards ---- */
+html[data-skin="brutal"] .style-card { --bw: 3px; }
+html[data-skin="brutal"] .style-card .style-term { border-radius: 0; box-shadow: 0 0 0 2px var(--ink); }
+html[data-skin="brutal"] .style-card[aria-pressed="true"] { border-color: var(--ink); background: var(--marker); box-shadow: var(--shadow-card); }
+html[data-skin="brutal"] .style-card[aria-pressed="true"] .style-blurb { color: var(--ink); }
+html[data-skin="brutal"] .style-now { border: 2px solid var(--ink); background: var(--ink); color: var(--on-ink); line-height: 16px; }
+html[data-skin="brutal"] .style-card:active { transform: translate(1px, 1px); box-shadow: 2px 2px 0 0 var(--ink); }
+@media (hover: hover) {
+  html[data-skin="brutal"] .style-card:hover { border-color: var(--ink); box-shadow: 8px 8px 0 0 var(--ink); }
+  html[data-skin="brutal"] .style-card:active { transform: translate(1px, 1px); box-shadow: 2px 2px 0 0 var(--ink); }
+}
+
+/* ---- buttons ---- */
+html[data-skin="brutal"] .plain-btn { background: var(--sheet); font-weight: 600; }
+html[data-skin="brutal"] .plain-btn[aria-expanded="true"] { background: var(--marker); }
+html[data-skin="brutal"] .primary-btn { border-color: var(--ink); font-weight: 800; }
+html[data-skin="brutal"] .primary-btn:disabled, html[data-skin="brutal"] .choice:disabled { box-shadow: none; }
+html[data-skin="brutal"] .choices { --shadow-btn: 2px 2px 0 0 #111111; }
+html[data-skin="brutal"] .choice { background: var(--sheet); }
+html[data-skin="brutal"] .choice[aria-pressed="true"] { background: var(--ink); box-shadow: none; transform: translate(1px, 1px); }
+@media (hover: hover) {
+  html[data-skin="brutal"] .plain-btn:not([aria-expanded="true"]):hover, html[data-skin="brutal"] .choice:not([aria-pressed="true"]):hover:not(:disabled) { border-color: var(--ink); background: var(--hover); }
+  html[data-skin="brutal"] .primary-btn:hover:not(:disabled) { border-color: var(--ink); box-shadow: 5px 5px 0 0 var(--ink); }
+}
+html[data-skin="brutal"] .plain-btn:active, html[data-skin="brutal"] .primary-btn:active:not(:disabled), html[data-skin="brutal"] .choice:active:not(:disabled) { transform: translate(1px, 1px); box-shadow: none; }
+html[data-skin="brutal"] .use-count b { border: var(--bw) solid var(--ink); }
+html[data-skin="brutal"] .link { color: var(--ink); text-decoration-thickness: 2px; }
+html[data-skin="brutal"] .link:hover { background: var(--marker); }
+
+/* ---- notes and panels ---- */
+html[data-skin="brutal"] .hosted-note { border: var(--bw) solid var(--ink); box-shadow: inset 6px 0 0 0 var(--marker), 3px 3px 0 0 var(--ink); padding-left: 18px; }
+html[data-skin="brutal"] .boot-fail { border: 3px solid var(--ink); font-weight: 600; box-shadow: var(--shadow-card); }
+html[data-skin="brutal"] .import, html[data-skin="brutal"] .right { border: 3px solid var(--ink); }
+html[data-skin="brutal"] .import-title { font-weight: 800; }
+html[data-skin="brutal"] #tune, html[data-skin="brutal"] #whole, html[data-skin="brutal"] .about { border-top-width: 3px; }
+html[data-skin="brutal"] #tune > summary:hover .step-t { text-decoration: none; background: linear-gradient(transparent 55%, var(--marker) 55%, var(--marker) 92%, transparent 92%); }
+
+/* ---- tags ---- */
+html[data-skin="brutal"] .tag { background: var(--sheet); }
+html[data-skin="brutal"] .tag:hover { border-color: var(--ink); }
+html[data-skin="brutal"] .tag:not(.on):hover { background: var(--hover); }
+html[data-skin="brutal"] .tag.on { border-color: var(--ink); background: var(--marker); }
+/* The tag whose details are open is inverted, like every pressed control here, and casts a pink shadow. */
+html[data-skin="brutal"] .tag.sel { border-color: var(--ink); background: var(--ink); color: var(--on-ink); box-shadow: 3px 3px 0 0 var(--marker); }
+html[data-skin="brutal"] .tag.sel .tag-x { color: var(--on-ink); }
+
+/* ---- board ---- */
+html[data-skin="brutal"] .block { --shadow-card: 3px 3px 0 0 #111111; }
+html[data-skin="brutal"] .chip.sel { background: var(--ink); color: var(--on-ink); }
+
+/* ---- whole-HUD settings ---- */
+html[data-skin="brutal"] .sw { background: var(--sheet); }
+html[data-skin="brutal"] .sw:hover { border-color: var(--ink); }
+html[data-skin="brutal"] .sw:not([aria-pressed="true"]):not(.on):hover { background: var(--hover); }
+html[data-skin="brutal"] .sw[aria-pressed="true"], html[data-skin="brutal"] .sw-hex.on { background: var(--ink); color: var(--on-ink); box-shadow: none; }
+html[data-skin="brutal"] .sw > i:first-child:not(.now) { box-shadow: 0 0 0 2px var(--ink); }
+html[data-skin="brutal"] .sw[aria-pressed="true"] > i:first-child:not(.now) { box-shadow: 0 0 0 2px var(--on-ink); }
+html[data-skin="brutal"] input[type="checkbox"] { accent-color: var(--ink); }
+html[data-skin="brutal"] .option input[type="text"]:focus-visible, html[data-skin="brutal"] .option input[type="number"]:focus-visible, html[data-skin="brutal"] .option textarea:focus-visible, html[data-skin="brutal"] .import textarea:focus-visible { box-shadow: 3px 3px 0 0 var(--ink); }
+
+/* ---- tray ---- */
+html[data-skin="brutal"] .tray { box-shadow: 0 -4px 0 0 var(--marker); }
+html[data-skin="brutal"] .tray .primary { border-color: var(--on-tray); font-weight: 800; box-shadow: 3px 3px 0 0 var(--on-tray); }
+html[data-skin="brutal"] .tray .primary:hover:not(:disabled) { border-color: var(--on-tray); }
+html[data-skin="brutal"] .tray .primary:active:not(:disabled) { transform: translate(1px, 1px); box-shadow: none; }
+html[data-skin="brutal"] .tray .primary:disabled { box-shadow: none; }
+html[data-skin="brutal"] .tray-count b { border: var(--bw) solid var(--on-tray); font-weight: 800; }
+html[data-skin="brutal"] .notes textarea { background: #1f1f1f; }
+/* The HUD's own shadow reaches past the sticky bar's right edge, and so do the shadows of the cards that scroll under
+   it: the bar covers that strip too. */
+html[data-skin="brutal"] .stage { box-shadow: 8px 0 0 0 var(--stage-bg); }
