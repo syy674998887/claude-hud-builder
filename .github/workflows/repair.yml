@@ -133,7 +133,7 @@ jobs:
           if [[ "$HAS_API_KEY" == true || "$HAS_OAUTH_TOKEN" == true ]]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::没有设置 ANTHROPIC_API_KEY 或 CLAUDE_CODE_OAUTH_TOKEN，跳过自动修复（见 README 第一次设置的第 ③ 步）。"
+            echo "::notice::没有设置 ANTHROPIC_API_KEY 或 CLAUDE_CODE_OAUTH_TOKEN，跳过自动修复（见 README.zh-CN.md 第一次设置的第 3 步）。"
             echo "ready=false" >> "$GITHUB_OUTPUT"
           fi
 

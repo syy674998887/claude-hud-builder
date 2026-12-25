@@ -25,8 +25,6 @@ html[data-skin="night"] {
 }
 /* The bar at the bottom is one step lighter than the page; a hairline on top keeps its edge crisp over what scrolls. */
 html[data-skin="night"] .tray { box-shadow: 0 -1px 0 var(--line); }
-/* On a dark page the default hover (a dark edge on the amber) would read as the button shrinking. */
-html[data-skin="night"] .primary-btn:hover:not(:disabled) { border-color: var(--ink); }
 /* A ticked box looks like the other pressed controls: a light fill. */
 html[data-skin="night"] input[type="checkbox"] { accent-color: var(--ink); }
 html[data-skin="night"] .choice[aria-pressed="true"] .now { opacity: 0.75; }

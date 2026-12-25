@@ -17,8 +17,8 @@ import { configPath as findConfig, overridePath, pluginRoot as findPlugin, readC
 import { escapeHtml } from "./src/ansi.js";
 import { buildCatalog, schemaFrom } from "./src/catalog.js";
 import { createModel } from "./src/model.js";
-import { makeDemo, renderCard, renderHud, SCENARIOS } from "./src/sim.js";
-import { DEFAULT_SKIN, ROOT_SKIN, skins as pageSkins } from "./src/skins.js";
+import { makeDemo, renderHud, SCENARIOS } from "./src/sim.js";
+import { DEFAULT_DARK_SKIN, DEFAULT_SKIN, ROOT_SKIN, skins as pageSkins } from "./src/skins.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const UPSTREAM_REPO = "https://github.com/jarrodwatts/claude-hud";
@@ -198,23 +198,6 @@ try {
   // "Start from my current config" must show no changes; if it does, the page misreads this config.
   const changed = model.diff(current).map(([key]) => key);
   if (changed.length > 0) console.warn(`warning: the page will list ${changed.length} changes before anything is touched: ${changed.join(", ")}`);
-  // A style the renderer cannot draw only loses the picture on its card, so it is a warning, not a failure.
-  for (const style of catalog.styles ?? []) {
-    try {
-      const lines = renderCard(hud, model.raw(model.styled(style)), { demo, now });
-      if (!Array.isArray(lines) || !lines.every((line) => typeof line === "string")) throw new Error("renderLines() gave no list of lines");
-    } catch (error) {
-      console.warn(`warning: the style ${style.id} cannot be drawn on the demo session, so its card on the page shows no picture: ${error.message}`);
-    }
-  }
-  // The page asks which style the HUD shows after every change; failing that only leaves every card unpressed.
-  if ((catalog.styles ?? []).length > 0) {
-    try {
-      model.styleOf(current);
-    } catch (error) {
-      console.warn(`warning: the page cannot tell which style the HUD shows, so no style card will show as in use: ${error.message}`);
-    }
-  }
 } catch (error) {
   fail(`the page's model or claude-hud's renderer fails on the demo session:\n${error.stack}`);
 }
@@ -564,6 +547,8 @@ const skinIds = Array.isArray(pageSkins) ? pageSkins.map((skin) => skin?.id) : [
 const badIds = skinIds.filter((id, index) => typeof id !== "string" || !/^[a-z]+$/.test(id) || skinIds.indexOf(id) !== index);
 if (skinIds.length === 0 || badIds.length > 0) fail(`src/skins.js must list the skins, each with an id of lowercase letters that no other skin has${badIds.length > 0 ? `; these are not: ${badIds.map((id) => JSON.stringify(id)).join(", ")}` : ""}`);
 if (!skinIds.includes(DEFAULT_SKIN)) fail(`DEFAULT_SKIN in src/skins.js is ${JSON.stringify(DEFAULT_SKIN)}, which its list of skins does not name`);
+if (!skinIds.includes(DEFAULT_DARK_SKIN)) fail(`DEFAULT_DARK_SKIN in src/skins.js is ${JSON.stringify(DEFAULT_DARK_SKIN)}, which its list of skins does not name`);
+if (pageSkins.find((skin) => skin.id === DEFAULT_DARK_SKIN)?.scheme !== "dark") fail(`DEFAULT_DARK_SKIN in src/skins.js (${JSON.stringify(DEFAULT_DARK_SKIN)}) must have scheme "dark"`);
 if (!skinIds.includes(ROOT_SKIN)) fail(`ROOT_SKIN in src/skins.js is ${JSON.stringify(ROOT_SKIN)}, which its list of skins does not name`);
 const nameless = pageSkins.filter((skin) => typeof skin.name !== "string" || skin.name.trim() === "").map((skin) => skin.id);
 if (nameless.length > 0) fail(`these skins in src/skins.js have no name to show in the page's list: ${nameless.join(", ")}`);
@@ -585,7 +570,7 @@ for (const { id, name, file } of skinFiles) {
   for (const problem of skinProblems(id, text)) skinTrouble.push(`src/skins/${name}, ${problem}`);
   skinSheets.push({ id, name, text });
 }
-if (skinTrouble.length > 0) fail(`the page's skins break their rules (see 页面风格 in README.md):\n  ${skinTrouble.join("\n  ")}`);
+if (skinTrouble.length > 0) fail(`the page's skins break their rules (see Page Skins in README.md):\n  ${skinTrouble.join("\n  ")}`);
 
 // The script that picks the look before the page is drawn reads the skin saved with the view, from the very
 // localStorage entry src/app.js keeps its work in.
@@ -603,7 +588,7 @@ const css = [
 const inline = (value) => JSON.stringify(value)
   .replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026")
   .replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
-const boot = { base, rawConfig, allKeys, schema, columns, version, upstream: upstreamInfo, hosted, builtAt };
+const boot = { base, rawConfig, allKeys, schema, columns, version, upstream: upstreamInfo, hosted, builtAt, upstreamRepo: UPSTREAM_REPO };
 
 const shortCommit = upstreamInfo.commit ? upstreamInfo.commit.slice(0, 7) : null;
 const upstreamDay = upstreamInfo.date ? new Date(upstreamInfo.date).toISOString().slice(0, 10) : null;
@@ -618,7 +603,7 @@ const aboutHtml = [
 ].join('<span class="sep">·</span>');
 
 // Picks the page's look before anything of it is drawn: the skin ?skin=<id> names, for this visit; else the one saved
-// with the view (src/app.js keeps it at view.skin); else the default. src/app.js reads the choice from <html data-skin>.
+// with the view (src/app.js keeps it at view.skin); else DEFAULT_DARK_SKIN when the OS prefers dark mode, else DEFAULT_SKIN.
 const skinScript = `(() => {
   const skins = ${inline(skinIds)};
   let skin = null;
@@ -626,9 +611,10 @@ const skinScript = `(() => {
     skin = new URLSearchParams(location.search).get("skin");
     if (!skins.includes(skin)) skin = JSON.parse(localStorage.getItem(${inline(JSON.parse(storeKey))}) || "null")?.view?.skin;
   } catch {
-    // Storage can be unavailable (some browsers keep it from local files), or hold what is not JSON: the default stays.
+    // Storage can be unavailable (some browsers keep it from local files), or hold what is not JSON: follow system/default.
   }
-  document.documentElement.dataset.skin = skins.includes(skin) ? skin : ${inline(DEFAULT_SKIN)};
+  const dark = typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches;
+  document.documentElement.dataset.skin = skins.includes(skin) ? skin : (dark ? ${inline(DEFAULT_DARK_SKIN)} : ${inline(DEFAULT_SKIN)});
 })();`;
 
 const html = `<!doctype html>
@@ -657,59 +643,46 @@ ${skinScript}
 ${inline({ imports: { ...shimModules, ...hudModules, ...appModules } })}
 </script>
 </head>
-<body data-term="dark" data-tune="closed">
+<body data-term="dark">
 <div class="app">
 <p class="boot-fail" id="boot-fail" hidden>这个浏览器没能运行页面里内置的渲染代码，所以下面是空的。请换用 Chrome 打开这个${hosted ? "页面" : "文件"}。<span id="boot-why"></span></p>
 <header class="top">
-<h1>搭一条你的 HUD</h1>
-<label class="ctl skin-ctl">页面风格<select id="skin">${pageSkins.map((skin) => `<option value="${skin.id}">${escapeHtml(skin.name)}</option>`).join("")}</select></label>
+<h1 id="page-heading">搭一条你的 HUD</h1>
+<div class="top-tools">
+<label class="ctl skin-ctl"><span id="skin-label">页面风格</span><select id="skin">${pageSkins.map((skin) => `<option value="${skin.id}">${escapeHtml(skin.name)}</option>`).join("")}</select></label>
+<button type="button" class="plain-btn mode-btn" id="mode-toggle">☾ 深色</button>
+<span class="seg lang-seg" id="ui-lang" role="group" aria-label="界面语言"><button type="button" data-lang="zh" aria-pressed="true">中文</button><button type="button" data-lang="en" aria-pressed="false">EN</button></span>
+</div>
 </header>
 <script>
 // The list shows the look picked in <head> from the first time it is drawn; src/app.js takes it over when it starts.
 document.getElementById("skin").value = document.documentElement.dataset.skin;
 </script>
-<p class="lede">${(catalog.styles ?? []).length > 0 ? "挑一套喜欢的样式" : "把想看的东西加进来"}，复制，贴进 Claude Code 就能用。预览由 claude-hud ${escapeHtml(version)} 自己的渲染代码画出，会话内容是虚构的示例。</p>
+<p class="lede" id="page-lede">把想看的东西加进来，点已加进来的标签可调整写法，位置在「排版」里拖，然后复制或下载配置即可。预览由 claude-hud ${escapeHtml(version)} 自己的渲染代码画出，会话内容是虚构的示例。</p>
 
 <section class="stage" id="stage" aria-label="HUD 预览">
 <div class="stage-bar">
-<span class="ctl">示例状态<span class="seg" id="scenarios"></span></span>
-<label class="ctl">终端宽度<select id="width">${widths.map((width) => `<option value="${width}">${width} 列${width === columns ? "（你的终端）" : ""}</option>`).join("")}</select></label>
-<span class="ctl">终端底色<span class="seg" id="term-theme"><button type="button" data-theme="dark">深色</button><button type="button" data-theme="light">浅色</button></span></span>
+<span class="ctl"><span id="scenario-label">示例状态</span><span class="seg" id="scenarios"></span></span>
+<label class="ctl"><span id="width-label">终端宽度</span><select id="width">${widths.map((width) => `<option value="${width}">${width} 列${width === columns ? "（你的终端）" : ""}</option>`).join("")}</select></label>
+<span class="ctl"><span id="theme-label">终端底色</span><span class="seg" id="term-theme"><button type="button" data-theme="dark">深色</button><button type="button" data-theme="light">浅色</button></span></span>
 </div>
 <pre class="term" id="preview" aria-live="polite"></pre>
 <p class="stage-note" id="scenario-note"></p>
 </section>
 
-<section class="step" id="styles">
-<h2><span class="step-n">1</span>选一套样式</h2>
-<p class="hint">点一下，上面的预览就换成这一套。每张小图都是 claude-hud 自己画的。配色是照深色终端调的，浅色终端上有几套会偏淡，可以把上面的终端底色换成浅色先看看。</p>
-<div id="styles-body"></div>
-</section>
-
-<section class="step" id="use">
-<h2><span class="step-n">2</span>复制，贴进 Claude Code</h2>
-<div class="use-copy">
-<button type="button" class="primary-btn" id="copy-main">复制这套设置</button>
-<span class="use-count" id="use-count"></span>
-</div>
-<ol class="how">
-<li>点「复制这套设置」。</li>
-<li>在 Claude Code 里输入 <code>/hud</code>，后面贴上复制的内容，回车。</li>
-<li>Claude 会先给你看预览，等你同意再保存。想退回去，再输入 <code>/hud</code>，让它撤销刚才的改动。</li>
-</ol>
-<p class="hint" id="use-note"></p>
-</section>
-
-<details class="step" id="tune">
-<summary><span class="step-t">想再改改？自己调整</span><span class="hint">加减内容、换位置、换颜色。不改也可以。</span></summary>
 <div class="tune-actions">
 <button type="button" class="plain-btn" id="start-current">${hosted ? "从插件默认设置开始" : "载入我现在的设置"}</button>
 <button type="button" class="plain-btn" id="start-empty">清空重来</button>
-<button type="button" class="plain-btn" id="import-open" aria-expanded="false" aria-controls="import">贴入我的 config.json</button>
+<button type="button" class="plain-btn" id="import-open" aria-expanded="false" aria-controls="import">导入我的 config.json</button>
 </div>
-${hosted ? '<p class="hosted-note" id="hosted-note">这是放在网上的版本，读不到你电脑上的 HUD 设置，所以拿插件的默认设置当「现在」。想从你自己的设置改起，点「贴入我的 config.json」，把文件内容贴进来。</p>\n' : ""}<section class="import" id="import" aria-label="贴入 config.json" hidden>
-<label class="import-title" for="import-text">config.json 的内容</label>
-<p class="hint">文件通常在 ~/.claude/plugins/claude-hud/config.json。贴进来的内容只留在这个浏览器里，不会上传到任何地方。</p>
+${hosted ? '<p class="hosted-note" id="hosted-note">这是放在网上的版本，读不到你电脑上的 HUD 设置，所以拿插件的默认设置当「现在」。想从你自己的设置改起，点「导入我的 config.json」，选择本地文件或粘贴内容。</p>\n' : ""}<section class="import" id="import" aria-label="导入 config.json" hidden>
+<label class="import-title" id="import-title" for="import-text">导入你的 config.json</label>
+<p class="hint" id="import-hint">文件通常在 ~/.claude/plugins/claude-hud/config.json。仅在浏览器本地解析，不会上传到任何地方；未知键和本地路径字段会被自动过滤。</p>
+<div class="import-drop" id="import-drop">
+<button type="button" class="plain-btn" id="import-pick">选择本地 config.json 文件</button>
+<input type="file" id="import-file" accept=".json,application/json" hidden>
+<span class="hint" id="import-drop-hint">或将文件拖到这里，也可直接粘贴 JSON 内容：</span>
+</div>
 <textarea id="import-text" rows="7" spellcheck="false" autocomplete="off" placeholder='{ "lineLayout": "expanded", "display": { "showTools": true } }'></textarea>
 <div class="import-actions">
 <button type="button" class="plain-btn" id="import-apply">用这份设置</button>
@@ -719,39 +692,49 @@ ${hosted ? '<p class="hosted-note" id="hosted-note">这是放在网上的版本�
 </section>
 <div class="work">
 <section id="palette">
-<h2>标签</h2>
-<p class="hint">点一下加进 HUD。已经加进来的会高亮：再点是选中它，点 × 是拿掉。</p>
+<h2 id="palette-title">标签</h2>
+<p class="hint" id="palette-hint">点一下加进 HUD。已经加进来的会高亮：再点是选中它，点 × 是拿掉。</p>
 <div id="palette-body"></div>
 </section>
 <section id="board">
-<h2>排版</h2>
-<p class="hint">拖动来换位置：拖到另一块的左边或右边，是并到同一行；拖到两行之间，是单独成行。第一行里的各段也可以互相拖。</p>
+<h2 id="board-title">排版</h2>
+<p class="hint" id="board-hint">拖动来换位置：拖到另一块的左边或右边，是并到同一行；拖到两行之间，是单独成行。第一行里的各段也可以互相拖。</p>
 <div id="board-body"></div>
 </section>
 <aside class="right" id="detail" aria-label="选中标签的写法">
-<h2>选中的标签</h2>
+<h2 id="detail-title">选中的标签</h2>
 <div id="detail-body"></div>
 </aside>
 </div>
 <section id="whole">
-<h2>整体</h2>
-<p class="hint">不属于某一个标签的设置：布局、语言、分隔线、宽度和颜色。</p>
+<h2 id="whole-title">整体</h2>
+<p class="hint" id="whole-hint">不属于某一个标签的设置：布局、语言、分隔线、宽度和颜色。</p>
 <div id="whole-body"></div>
 </section>
-</details>
 <footer class="about" id="about">${aboutHtml}</footer>
 </div>
 
-<aside class="tray" id="tray" aria-label="和现在相比的改动">
+<aside class="tray" id="tray" aria-label="导出配置">
 <div class="tray-panel" id="tray-panel">
+<div class="tray-tabs" role="tablist">
+<button type="button" role="tab" id="tab-json" data-tray-tab="json" aria-selected="true" aria-controls="tray-view-json">config.json（推荐）</button>
+<button type="button" role="tab" id="tab-diff" data-tray-tab="diff" aria-selected="false" aria-controls="tray-view-diff">差量清单（贴给 /hud）</button>
+</div>
+<div id="tray-view-json" role="tabpanel" aria-labelledby="tab-json">
+<p class="tray-hint" id="json-path-hint"></p>
+<pre class="json-out" id="json-out"></pre>
+</div>
+<div id="tray-view-diff" role="tabpanel" aria-labelledby="tab-diff" hidden>
 <ul class="picks" id="picks"></ul>
-<label class="notes">还有别的想法？写在这里，会一起复制。
+<label class="notes"><span id="notes-label">还有别的想法？写在这里，复制差量清单时会一起带上。</span>
 <textarea id="notes" rows="2"></textarea></label>
+</div>
 </div>
 <div class="tray-bar">
 <button type="button" class="tray-count" id="tray-toggle" aria-expanded="false" aria-controls="tray-panel"><span id="tray-label"></span></button>
 <span class="spacer"></span>
-<button type="button" class="primary" id="copy">复制选择</button>
+<button type="button" id="download-json">下载 config.json</button>
+<button type="button" class="primary" id="copy">复制 config.json</button>
 </div>
 </aside>
 <script type="module">
@@ -780,8 +763,8 @@ if (hosted) {
 console.log(`claude-hud ${version}${upstreamInfo.commit ? ` at ${upstreamInfo.commit.slice(0, 12)}` : ""}${upstreamInfo.date ? ` (${upstreamInfo.date})` : ""}`);
 console.log(`renderer modules packed: ${Object.keys(hudModules).length}; page modules: ${Object.keys(appModules).length}; stand-ins: ${Object.keys(shimModules).join(", ")}`);
 const noteKinds = Object.entries(Object.groupBy(catalog.notes ?? [], (note) => note.kind)).map(([kind, list]) => `${kind} ${list.length}`);
-console.log(`config keys: ${allKeys.length}; tags: ${catalog.tags.length}; styles: ${catalog.styles?.length ?? 0}; unsorted keys: ${catalog.unsorted.length}; catalog notes: ${noteKinds.join(", ") || "none"}`);
-console.log(`page skins: ${skinIds.length} (${ROOT_SKIN} from src/builder.css${skinSheets.length > 0 ? `; ${skinSheets.map(({ id }) => id).join(", ")} from src/skins/` : ""}); a first visit gets ${DEFAULT_SKIN}`);
+console.log(`config keys: ${allKeys.length}; tags: ${catalog.tags.length}; unsorted keys: ${catalog.unsorted.length}; catalog notes: ${noteKinds.join(", ") || "none"}`);
+console.log(`page skins: ${skinIds.length} (${ROOT_SKIN} from src/builder.css${skinSheets.length > 0 ? `; ${skinSheets.map(({ id }) => id).join(", ")} from src/skins/` : ""}); a first visit gets ${DEFAULT_SKIN} (light) or ${DEFAULT_DARK_SKIN} (dark)`);
 if (!hosted) console.log(`terminal columns from the last real render: ${columns ?? "unknown"}`);
 // The page starts from config.json alone. Keys set in claude-hud.json win over it in the real HUD.
 if (!hosted && configArg === undefined && fs.existsSync(overridePath())) {

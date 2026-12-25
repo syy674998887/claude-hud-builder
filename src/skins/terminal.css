@@ -32,14 +32,10 @@ html[data-skin="terminal"] {
   --r-pill: 0;
 }
 html[data-skin="terminal"] .term { border-radius: 6px; }
-html[data-skin="terminal"] .step-n { border-radius: 0; }
-/* Cards and panels are dashed frames; the card in use turns solid. */
-html[data-skin="terminal"] .style-card { border-style: dashed; }
-html[data-skin="terminal"] .style-card[aria-pressed="true"] { border-style: solid; }
+/* Panels are dashed frames. */
 html[data-skin="terminal"] .right,
 html[data-skin="terminal"] .import { border: 1px dashed var(--line); }
 html[data-skin="terminal"] .stage { border-bottom-style: dashed; }
-html[data-skin="terminal"] #tune,
 html[data-skin="terminal"] #whole,
 html[data-skin="terminal"] .about { border-top-style: dashed; }
 html[data-skin="terminal"] .role { border-bottom-style: dashed; }
@@ -53,6 +49,4 @@ html[data-skin="terminal"] .sub::before { content: "## "; content: "## " / ""; c
 /* Green means "in use" here, so problems and the boot failure are told in red. */
 html[data-skin="terminal"] .picks .bad { color: var(--warn); }
 html[data-skin="terminal"] .boot-fail { background: transparent; color: var(--warn); box-shadow: inset 0 0 0 1px var(--warn); }
-/* On a dark page the default hover (a dark edge on the green) would read as the button shrinking. */
-html[data-skin="terminal"] .primary-btn:hover:not(:disabled) { border-color: var(--ink); }
 html[data-skin="terminal"] input[type="checkbox"] { accent-color: var(--ink); }

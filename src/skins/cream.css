@@ -51,14 +51,10 @@ html[data-skin="cream"] .seg button[aria-pressed="true"],
 html[data-skin="cream"] .choice[aria-pressed="true"] { background: var(--ink); }
 html[data-skin="cream"] .tag.on { background: var(--marker); }
 html[data-skin="cream"] .plain-btn,
-html[data-skin="cream"] .primary-btn,
 html[data-skin="cream"] .choice,
 html[data-skin="cream"] .tray button { border-radius: var(--r-pill); }
 html[data-skin="cream"] .seg button:first-child { border-radius: var(--r-pill) 0 0 var(--r-pill); }
 html[data-skin="cream"] .seg button:last-child { border-radius: 0 var(--r-pill) var(--r-pill) 0; }
-
-/* Pointing at the main button deepens it, instead of drawing a dark outline round it. */
-html[data-skin="cream"] .primary-btn:hover:not(:disabled) { border-color: #f27d55; background: #f27d55; }
 
 /* The colour in use gets the accent and a warm wash rather than a dark outline; a faint ring keeps the lightest
    colour dots visible on white. */
@@ -69,12 +65,6 @@ html[data-skin="cream"] .sw-hex.on {
   background: #feeee6;
 }
 html[data-skin="cream"] .sw > i:first-child:not(.now) { box-shadow: 0 0 0 1px rgba(70, 40, 20, 0.16); }
-
-/* A card lifts a little under the pointer; the one in use keeps its ring. */
-html[data-skin="cream"] .style-card:hover:not([aria-pressed="true"]) {
-  border-color: #d9bb9f;
-  box-shadow: 0 2px 4px rgba(120, 78, 40, 0.06), 0 14px 30px -10px rgba(120, 78, 40, 0.24);
-}
 
 /* Panels are soft cards instead of ruled boxes, and the note is a warm wash. */
 html[data-skin="cream"] .right,

@@ -9,9 +9,9 @@
 //   HUD_TEST_DRIVER  the absolute path of another driver with the same openPage(); default test/chrome-driver.mjs
 //   HUD_TEST_KEEP=1  keeps the temp folder with the built pages and says where it is
 // It builds five pages into a temp folder: one from test/fixture-config.json, the hosted one from the plugin's
-// defaults, a hosted one from a copy of the plugin that declares config keys the page has never heard of, the hosted
-// one again, for a visitor's first look at its ready-made styles at a desktop and at a phone width, and once more for
-// the page's own looks (页面风格), each picked from the list at both widths.
+// defaults, a hosted one for bilingual UI / export / safe import checks, a hosted one from a copy of the plugin that
+// declares config keys the page has never heard of, and once more for the page's own looks (页面风格), each picked
+// from the list at desktop and phone widths.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -22,8 +22,9 @@ import { pluginRoot as findPlugin } from "../paths.mjs";
 import { stripAnsi } from "../src/ansi.js";
 import { buildCatalog, holds, schemaFrom } from "../src/catalog.js";
 import { createModel, getPath, setPath } from "../src/model.js";
-import { CARD_COLUMNS, makeDemo, renderHud, SCENARIOS } from "../src/sim.js";
-import { DEFAULT_SKIN, ROOT_SKIN, skins as pageSkins } from "../src/skins.js";
+import { tSkin } from "../src/i18n.js";
+import { makeDemo, renderHud, SCENARIOS } from "../src/sim.js";
+import { DEFAULT_DARK_SKIN, DEFAULT_SKIN, ROOT_SKIN, skins as pageSkins } from "../src/skins.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.dirname(HERE);
@@ -68,7 +69,7 @@ const INV = {
   reload: "9 reload restores",
   dnd: "10 drag and drop",
   view: "11 width and scenarios",
-  styles: "12 styles, the copy step and the folded editor",
+  i18n: "12 bilingual UI, JSON export & safe import",
   skins: "13 page skins"
 };
 const failures = new Map();
@@ -428,14 +429,6 @@ const HELPERS = String.raw`(() => {
       copied.push(String(text));
     };
   }
-  // The style the page's own model finds in the HUD, or null; a throw is reported, not allowed to end the snapshot.
-  function styleNow(state) {
-    try {
-      return builder().model.styleOf(state);
-    } catch (error) {
-      return { error: String((error && error.message) || error) };
-    }
-  }
   function optionKeys() {
     const catalog = builder().catalog;
     const keys = new Set(builder().boot.allKeys);
@@ -483,12 +476,11 @@ const HELPERS = String.raw`(() => {
       theme: theme.length === 1 ? theme[0].dataset.theme : null,
       notes: $("#notes") ? $("#notes").value : null,
       trayN: $("#tray-n") ? $("#tray-n").textContent.trim() : null,
+      trayTab: b.getView().trayTab,
+      uiLang: b.getView().uiLang,
+      minimalCount: model.minimalEntries(state).length,
       copyDisabled: root("#copy").disabled,
-      // The copy step under the styles, and the style cards marked as in use.
-      copyMainDisabled: $("#copy-main") ? $("#copy-main").disabled : null,
-      useCount: $("#use-count") ? $("#use-count").textContent : null,
-      pressedStyles: $$("#styles-body [data-style]").filter((element) => element.getAttribute("aria-pressed") === "true").map((element) => element.dataset.style),
-      styleNow: styleNow(state),
+      downloadDisabled: root("#download-json").disabled,
       selected: detailRemove ? detailRemove.dataset.remove : null
     };
   }
@@ -506,57 +498,17 @@ const HELPERS = String.raw`(() => {
     }
     return null;
   }
-  // The page as laid out in this window: how wide it is against the window, the sticky HUD's height, the folded
-  // editor and the tray, and each style card with its picture (its widest line against the room inside it, and
-  // how tall its lines are against its box).
+  // The page as laid out in this window: how wide it is against the window, the sticky HUD's height, and the tray.
   function layout() {
     const page = document.documentElement;
-    const tune = $("#tune");
     const tray = $("#tray");
-    const range = document.createRange();
-    const cards = $$("#styles-body [data-style]").map((card) => {
-      const mark = $(".style-now", card);
-      const term = $(".style-term", card);
-      let picture = null;
-      if (term) {
-        const style = getComputedStyle(term);
-        const padLeft = parseFloat(style.paddingLeft);
-        const left = term.getBoundingClientRect().left + term.clientLeft + padLeft;
-        let widest = 0;
-        for (const line of $$(".ln", term)) {
-          range.selectNodeContents(line);
-          const box = range.getBoundingClientRect();
-          if (box.width > 0) widest = Math.max(widest, box.right - left);
-        }
-        picture = { inner: term.clientWidth - padLeft - parseFloat(style.paddingRight), widest, fontSize: parseFloat(style.fontSize), scrollHeight: term.scrollHeight, clientHeight: term.clientHeight };
-      }
-      return { id: card.dataset.style, pressed: card.getAttribute("aria-pressed"), left: card.getBoundingClientRect().left, mark: mark ? getComputedStyle(mark).display : null, picture };
-    });
     return {
       window: { width: innerWidth, height: innerHeight },
       scrollWidth: page.scrollWidth,
       clientWidth: page.clientWidth,
       stage: $("#stage") ? $("#stage").getBoundingClientRect().height : null,
-      tuneOpen: tune ? tune.open : null,
-      bodyTune: document.body.dataset.tune ?? null,
-      editorShown: rendered($("#tune .work")),
-      tray: tray ? getComputedStyle(tray).display : null,
-      cards
+      tray: tray ? getComputedStyle(tray).display : null
     };
-  }
-  // What the saved views say about the folded editor: the tune field of every view in localStorage.
-  function savedTune() {
-    const found = [];
-    for (let index = 0; index < localStorage.length; index += 1) {
-      let saved;
-      try {
-        saved = JSON.parse(localStorage.getItem(localStorage.key(index)));
-      } catch {
-        continue;
-      }
-      if (saved && typeof saved === "object" && saved.view && typeof saved.view === "object" && Object.hasOwn(saved.view, "tune")) found.push(saved.view.tune);
-    }
-    return found;
   }
   // The page's own look (页面风格), as the browser draws it: the skin on <html> and in the list, the colour tokens in
   // effect, the HUD's computed styles (which no skin may change), the sticky HUD's height and background, and the
@@ -598,13 +550,14 @@ const HELPERS = String.raw`(() => {
     const b = builder();
     return {
       skin: page.dataset.skin ?? null,
+      prefersDark: typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches,
+      uiLang: typeof b.getView === "function" ? b.getView().uiLang : "zh",
       select: select ? select.value : null,
       options: select ? [...select.options].map((option) => [option.value, option.textContent]) : null,
       said: typeof b.skin === "function" ? b.skin() : null,
       skins: typeof b.skins === "function" ? b.skins() : null,
       colours: Object.fromEntries(colours.map((token) => [token, style.getPropertyValue("--" + token).trim().toLowerCase()])),
       preview: hudStyles($("#preview"), true),
-      picture: hudStyles($("#styles-body .style-term"), false),
       around: hudAround($("#preview")),
       stageH: style.getPropertyValue("--stage-h").trim(),
       stageHeight: stage ? stage.offsetHeight : null,
@@ -655,7 +608,7 @@ const HELPERS = String.raw`(() => {
   }
   // Two frames, so that what the page measures on its next frame is done; half a second at most.
   const frames = () => Promise.race([new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))), new Promise((resolve) => setTimeout(resolve, 500))]);
-  window.__bt = { $, $$, seen, isHidden, rendered, name, controls, find, describe, keysIn, set, palette, remover, click, until, block, piece, drag, copied, interceptClipboard, snap, layoutSwitch, layout, savedTune, hudStyles, skinFacts, hits, savedViews, plantSkin, frames };
+  window.__bt = { $, $$, seen, isHidden, rendered, name, controls, find, describe, keysIn, set, palette, remover, click, until, block, piece, drag, copied, interceptClipboard, snap, layoutSwitch, layout, hudStyles, skinFacts, hits, savedViews, plantSkin, frames };
   interceptClipboard();
   return true;
 })()`;
@@ -766,19 +719,15 @@ async function verify(session, label, snap) {
     check(inv, !node.catalog.fileKeys.includes(key), () => `${where}: the page lists a change to the file path ${key}, which hud set does not take`);
   }
 
-  // The tray: the copy button works only once something is on, and the count is the number of changes.
+  // The tray: copy and download work only once something is on, and the count matches the active tab.
   const anything = snap.on.length > 0;
-  check(inv, snap.copyDisabled === !anything, () => `${where}: #copy is ${snap.copyDisabled ? "disabled" : "enabled"} with ${snap.on.length} tags on`);
-  check(inv, anything ? snap.trayN === String(snap.diff.length) : snap.trayN === null, () => `${where}: #tray-n says ${J(snap.trayN)} with ${snap.on.length} tag(s) on and ${snap.diff.length} change(s)`);
-  // The copy step under the styles copies what the tray copies, so its button works exactly when the tray's does,
-  // and it names the tray's number of changes, or no number while there is nothing to change. These, and the
-  // style card marked as in use, belong to the redesign's invariant whichever group the step is in.
-  check(INV.styles, snap.copyMainDisabled === snap.copyDisabled, () => `${where}: #copy-main is ${snap.copyMainDisabled === null ? "missing" : snap.copyMainDisabled ? "disabled" : "enabled"} while #copy is ${snap.copyDisabled ? "disabled" : "enabled"}`);
-  const counted = snap.useCount === null ? null : snap.useCount.match(/\d+/g) ?? [];
-  check(INV.styles, counted !== null && same(counted, anything && snap.diff.length > 0 ? [snap.trayN] : []), () => `${where}: #use-count says ${J(snap.useCount)}, while #tray-n says ${J(snap.trayN)} with ${snap.on.length} tag(s) on and ${snap.diff.length} change(s)`);
-  // The card marked as in use is the style the page's own model finds in the HUD, and no other card is marked.
-  const inUse = typeof snap.styleNow === "string" ? [snap.styleNow] : [];
-  check(INV.styles, (snap.styleNow === null || typeof snap.styleNow === "string") && same(snap.pressedStyles, inUse), () => `${where}: the style cards marked as in use are ${J(snap.pressedStyles)}, but the page's model finds ${J(snap.styleNow)} in the HUD`);
+  check(inv, snap.copyDisabled === !anything && snap.downloadDisabled === !anything, () => `${where}: #copy is ${snap.copyDisabled ? "disabled" : "enabled"} and #download-json is ${snap.downloadDisabled ? "disabled" : "enabled"} with ${snap.on.length} tags on`);
+  const expectedTrayN = !anything
+    ? null
+    : snap.trayTab === "diff"
+      ? String(snap.diff.length)
+      : (snap.minimalCount === 0 ? null : String(snap.minimalCount));
+  check(inv, snap.trayN === expectedTrayN, () => `${where}: #tray-n says ${J(snap.trayN)} (expected ${J(expectedTrayN)}) on tab ${snap.trayTab} with ${snap.on.length} tag(s) on`);
 
   // The board and the palette show what the page's model holds: the rows, the last row and the first-line pieces in
   // their order, and a remove button in the palette for exactly the tags that are on.
@@ -816,20 +765,6 @@ async function group(session, invariant, run) {
   }
 }
 
-/**
- * Opens the folded editor (#tune), unless it is open, the way a visitor does: by clicking its summary. The page
- * folds the editor and the tray away until then, and a view saved before or reset since folds them again, so every
- * group that works the editor or the tray starts with this. The page hears of the click from the toggle event,
- * which comes after it, so the step waits for body[data-tune] to say so.
- */
-async function openTune(session) {
-  await step(session, "opening the folded editor (#tune)", `const tune = bt.$("#tune");
-    if (!tune) throw new Error("#tune is missing");
-    const was = tune.open;
-    if (!was) bt.click("#tune > summary");
-    await bt.until(() => tune.open && document.body.dataset.tune === "open", "#tune to be open and body[data-tune] to say so" + (was ? "" : " after a click on its summary"));`);
-}
-
 // ---------- 1: the page loads ----------
 
 async function loadChecks(session, { hosted, rawConfig }) {
@@ -838,7 +773,7 @@ async function loadChecks(session, { hosted, rawConfig }) {
     const b = window.__builder;
     const boot = window.HUD_BUILDER;
     return {
-      hooks: b ? Object.fromEntries(["model", "catalog", "boot", "getState", "setState", "exportText", "keeps", "hud", "importConfig", "lines"].map((name) => [name, typeof b[name]])) : null,
+      hooks: b ? Object.fromEntries(["model", "catalog", "boot", "getState", "setState", "exportText", "exportJson", "setTrayTab", "hud", "importConfig", "lines"].map((name) => [name, typeof b[name]])) : null,
       hudHooks: b && b.hud ? Object.fromEntries(["checkValue", "mergeConfig", "renderLines"].map((name) => [name, typeof b.hud[name]])) : null,
       boot: boot ? { base: boot.base, allKeys: boot.allKeys, hosted: boot.hosted, upstream: boot.upstream } : null,
       about: window.__bt.seen("#about"),
@@ -883,7 +818,6 @@ async function eachScenario(session, label, after) {
 }
 
 async function startEmpty(session) {
-  await openTune(session);
   const { snap } = await step(session, "start empty", click("#start-empty"));
   check(INV.empty, snap.on.length === 0, () => `${session.name}: after start empty these tags are still on: ${J(snap.on)}`);
   await eachScenario(session, "start empty", (shot) => {
@@ -895,7 +829,6 @@ async function startEmpty(session) {
 }
 
 async function startCurrent(session, rawConfig, invariant = INV.current) {
-  await openTune(session);
   const { snap } = await step(session, "start from current", click("#start-current"));
   check(invariant, snap.diff.length === 0, () => `${session.name}: start from current lists ${snap.diff.length} changes: ${clip(J(snap.diff), 600)}`);
   // Node renders the config file as written; the page renders what its model makes of it.
@@ -1041,7 +974,6 @@ async function exercise(session, selector, option, label) {
 
 async function tagSweep(session) {
   const tags = session.catalog.tags;
-  await openTune(session);
   let snap = (await step(session, "start empty for the tag sweep", click("#start-empty"))).snap;
   const ids = await session.page.evaluate(`window.__bt.$$("#palette-body [data-tag]").map((element) => element.dataset.tag)`);
   check(INV.tags, same([...ids].sort(), tags.map((tag) => tag.id).sort()), () => `${session.name}: the palette's buttons ${J(ids)} are not the catalog's tags ${J(tags.map((tag) => tag.id))}`);
@@ -1094,7 +1026,6 @@ async function tagSweep(session) {
 
 /** The whole-HUD settings, the colours and bar characters, the unsorted keys, and the file keys. */
 async function wholeSettings(session) {
-  await openTune(session);
   let snap = (await step(session, "start from current for the whole-HUD settings", click("#start-current"))).snap;
   const catalog = session.catalog;
   const unsorted = catalog.unsorted;
@@ -1131,49 +1062,44 @@ async function wholeSettings(session) {
 
 /** A line of the copied text that sets a key: key=JSON. */
 const SETTING = /^([^=\s]+)=(.*)$/;
-/**
- * The copied text in its parts: the header, the lines of changes, and, when the HUD is a style or began as one,
- * a line of words followed by the settings the styles change that this HUD keeps as they are.
- */
-function copyParts(text) {
-  const [header = "", ...body] = text.split("\n");
-  const at = body.findIndex((line) => !SETTING.test(line));
-  return at < 0 ? { header, changes: body, words: null, kept: [] } : { header, changes: body.slice(0, at), words: body[at], kept: body.slice(at + 1) };
-}
-/** A value as the page got it: through JSON. */
-const viaJson = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
 
 /**
- * Clicks #copy, or `button` (the copy step's #copy-main copies the same), and checks the copied text against the
- * changes the page lists and the settings it says it keeps; returns the lines, or null.
+ * Checks both export modes on the tray: the /hud diff list (#tab-diff) and minimal config.json (#tab-json),
+ * verifying clipboard copy, valid syntax, and exact render parity against claude-hud in Node.
  */
-async function copyAndCheck(session, label, baseRaw, invariant = INV.export, button = "#copy") {
-  const { value, snap } = await step(session, `${label}: copy`, `bt.copied.length = 0; bt.interceptClipboard(); const notes = bt.$("#notes"); if (notes && notes.value !== "") bt.set(notes, ""); bt.click(${J(button)}); await new Promise((resolve) => setTimeout(resolve, 50)); return { copied: bt.copied.slice(), text: window.__builder.exportText(), keeps: window.__builder.keeps() };`);
+async function copyAndCheck(session, label, baseRaw, invariant = INV.export) {
+  const { value, snap } = await step(session, `${label}: copy diff & config.json`, `
+    bt.interceptClipboard();
+    const notes = bt.$("#notes");
+    if (notes && notes.value !== "") bt.set(notes, "");
+    window.__builder.setTrayTab("diff");
+    bt.copied.length = 0;
+    bt.click("#copy");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const copiedDiff = bt.copied.slice();
+    const diffText = window.__builder.exportText();
+    window.__builder.setTrayTab("json");
+    bt.copied.length = 0;
+    bt.click("#copy");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const copiedJson = bt.copied.slice();
+    const jsonText = window.__builder.exportJson();
+    return { copiedDiff, diffText, copiedJson, jsonText };
+  `);
   const where = `${session.name}: ${label}`;
-  if (!check(invariant, value && value.copied.length === 1, () => `${where}: ${button} put ${value?.copied.length ?? 0} texts on the clipboard`)) return null;
-  const copied = value.copied[0];
-  check(invariant, copied === value.text, () => `${where}: the clipboard got ${J(copied)} but exportText() says ${J(value.text)}`);
+  if (!check(invariant, value && value.copiedDiff.length === 1, () => `${where}: #copy on diff tab put ${value?.copiedDiff?.length ?? 0} texts on the clipboard`)) return null;
+  if (!check(invariant, value && value.copiedJson.length === 1, () => `${where}: #copy on json tab put ${value?.copiedJson?.length ?? 0} texts on the clipboard`)) return null;
+
+  // Verify /hud diff text
+  const copied = value.copiedDiff[0];
+  check(invariant, copied === value.diffText, () => `${where}: the clipboard got ${J(copied)} but exportText() says ${J(value.diffText)}`);
   const lines = copied.split("\n");
   const header = lines[0] ?? "";
   check(invariant, header.trim() !== "" && !/^[\w.@-]+=/.test(header), () => `${where}: the copied text does not start with a header line: ${J(header)}`);
-  // The changes come first, one line each. Then, only when the HUD is a style or began as one, a line of words and
-  // the settings the styles change that this HUD leaves as the config has them: stated too, so that the text reads
-  // the same over a config another style was applied to before.
-  const { changes, words, kept } = copyParts(copied);
-  const body = [...changes, ...kept];
-  check(invariant, changes.length === snap.diff.length, () => `${where}: the copied text has ${changes.length} lines of changes for ${snap.diff.length} changes (changes not copied: ${J(snap.diff.map(([key]) => key).filter((key) => !changes.some((line) => line.startsWith(`${key}=`))))}): ${clip(J(lines), 1500)}`);
-  const keeps = Array.isArray(value.keeps) ? value.keeps : null;
-  check(invariant, keeps !== null, () => `${where}: window.__builder.keeps() gave ${J(value.keeps)}, not the list of kept settings`);
-  if (words === null) check(invariant, (keeps ?? []).length === 0, () => `${where}: the page keeps ${(keeps ?? []).length} settings as they are, but the copied text ends with its changes: ${clip(J(lines), 1500)}`);
-  else {
-    // No "=" in the line of words: whatever reads the copy tells a setting from anything else by that.
-    check(invariant, words.trim() !== "" && !words.includes("="), () => `${where}: the line between the changes and the kept settings reads as a setting: ${J(words)}`);
-    check(invariant, kept.length > 0 && kept.length === (keeps ?? []).length, () => `${where}: after ${J(words)} the copied text has ${kept.length} lines, but the page keeps ${(keeps ?? []).length} settings as they are: ${clip(J(lines), 1500)}`);
-  }
-  const untouched = session.node.config.mergeConfig(structuredClone(baseRaw));
+  const changes = lines.slice(1);
+  check(invariant, changes.length === snap.diff.length, () => `${where}: the copied text has ${changes.length} lines of changes for ${snap.diff.length} changes`);
   const seenKeys = new Set();
-  for (const line of body) {
-    const isChange = changes.includes(line);
+  for (const line of changes) {
     const match = SETTING.exec(line);
     if (!check(invariant, match !== null, () => `${where}: the copied line ${J(line)} is not key=JSON`)) continue;
     const [, key, text] = match;
@@ -1186,22 +1112,12 @@ async function copyAndCheck(session, label, baseRaw, invariant = INV.export, but
     }
     check(invariant, !seenKeys.has(key), () => `${where}: ${key} is copied twice`);
     seenKeys.add(key);
-    if (isChange) {
-      const change = snap.diff.find(([changed]) => changed === key);
-      check(invariant, change !== undefined && same(change[1], parsed), () => `${where}: the copied ${key}=${text} is not among the changes the page lists`);
-    } else {
-      // A kept setting is one the page says it keeps, and its value is the one the config already has.
-      const entry = (keeps ?? []).find(([name]) => name === key);
-      check(invariant, entry !== undefined && same(entry[1], parsed), () => `${where}: the copied ${key}=${text} is not among the settings the page says it keeps`);
-      const has = viaJson(getPath(untouched, key));
-      check(invariant, same(parsed, has), () => `${where}: the copied text keeps ${key}=${text}, but the config it starts from has ${J(has)} there`);
-      check(invariant, !session.node.catalog.fileKeys.includes(key), () => `${where}: the copied text keeps the file path ${key}, which hud set does not take`);
-    }
+    const change = snap.diff.find(([changed]) => changed === key);
+    check(invariant, change !== undefined && same(change[1], parsed), () => `${where}: the copied ${key}=${text} is not among the changes the page lists`);
     const problem = session.node.allKeys.includes(key) ? session.node.config.checkValue(key, parsed) : `${key} is not a config key`;
     check(invariant, problem === null, () => `${where}: claude-hud rejects the copied ${key}=${text}: ${problem}`);
   }
-  // Pasting the copied lines into hud set gives the HUD the preview shows.
-  const applied = applyLines(baseRaw, body);
+  const applied = applyLines(baseRaw, changes);
   let expected;
   try {
     expected = nodeRender(session, applied, snap.scenario, snap.width);
@@ -1210,11 +1126,27 @@ async function copyAndCheck(session, label, baseRaw, invariant = INV.export, but
     return lines;
   }
   check(invariant, sameLines(snap.lines, expected), () => `${where}: the config the copied lines make does not draw the preview: ${linesDiff(snap.lines, expected)}`);
+
+  // Verify minimal config.json export
+  const copiedJson = value.copiedJson[0];
+  check(invariant, copiedJson === value.jsonText, () => `${where}: clipboard JSON differs from exportJson()`);
+  let parsedJson = null;
+  try {
+    parsedJson = JSON.parse(copiedJson);
+  } catch (error) {
+    fail(invariant, `${where}: copied config.json is not valid JSON: ${error.message}`);
+  }
+  if (parsedJson) {
+    for (const fileKey of session.node.catalog.fileKeys) {
+      check(invariant, getPath(parsedJson, fileKey) === undefined, () => `${where}: exported config.json includes file key ${fileKey}`);
+    }
+    const fromJson = nodeRender(session, parsedJson, snap.scenario, snap.width);
+    check(invariant, sameLines(snap.lines, fromJson), () => `${where}: exported config.json does not draw the preview: ${linesDiff(snap.lines, fromJson)}`);
+  }
   return lines;
 }
 
 async function exportChecks(session, baseRaw) {
-  await openTune(session);
   let snap = (await step(session, "start from current for the export", click("#start-current"))).snap;
   const tags = session.catalog.tags;
   // Several kinds of change: two tags added, one removed, a choice changed, a colour changed.
@@ -1244,7 +1176,6 @@ async function importText(session, label, text) {
 }
 
 async function importChecks(session, fixtures, builtBase) {
-  await openTune(session);
   const baseline = (await step(session, "start from current before importing", click("#start-current"))).snap;
   for (const [name, raw] of fixtures) {
     session.inv = INV.import;
@@ -1279,7 +1210,12 @@ async function importChecks(session, fixtures, builtBase) {
     ["a config larger than claude-hud reads", JSON.stringify({ lineLayout: "compact", padding: "x".repeat(70_000) })],
     ["a config with a __proto__ key", "{\"lineLayout\": \"compact\", \"display\": {\"__proto__\": {\"showModel\": false}}}"]
   ].filter(([, text]) => typeof session.node.config.loadConfigFiles === "function" && ignoredByHud(text));
-  for (const [label, text] of [["text that is not JSON", "{ \"lineLayout\": "], ["JSON that is not an object", "[1, 2, 3]"], ...ignored]) {
+  for (const [label, text] of [
+    ["text that is not JSON", "{ \"lineLayout\": "],
+    ["JSON that is not an object", "[1, 2, 3]"],
+    ["settings.json with API token", JSON.stringify({ env: { ANTHROPIC_API_KEY: "sk-ant-test-secret" }, permissions: { allow: [] } })],
+    ...ignored
+  ]) {
     const before = (await step(session, `before importing ${label}`)).snap;
     const { value, snap } = await importText(session, `import ${label}`, text);
     check(INV.import, value && value.after !== "" && value.after !== value.before, () => `${session.name}: importing ${label} showed nothing in #import-status (${J(value)})`);
@@ -1287,6 +1223,9 @@ async function importChecks(session, fixtures, builtBase) {
     const answer = await session.page.evaluate(`window.__builder.importConfig(${J(text)})`);
     check(INV.import, answer && answer.ok === false && Array.isArray(answer.problems) && answer.problems.length > 0, () => `${session.name}: importConfig(${label}) answered ${J(answer)}`);
   }
+  // Verify secrets from rejected settings.json never entered localStorage.
+  const leaked = await session.page.evaluate(`(localStorage.getItem("claude-hud-builder-config") || "").includes("sk-ant-test-secret")`);
+  check(INV.import, !leaked, () => `${session.name}: rejected settings.json token leaked into localStorage`);
   // Clearing goes back to the config the page was built from, also after a reload; the config cleared is one that
   // differs from the built-in one, so that a clear which leaves it saved shows.
   const other = fixtures.find(([, raw]) => !same(session.node.config.mergeConfig(structuredClone(raw)), builtBase));
@@ -1305,9 +1244,6 @@ async function importChecks(session, fixtures, builtBase) {
 // ---------- 9: reload ----------
 
 async function reloadChecks(session) {
-  // Open, the editor lays out the board the drags below measure; the saved view keeps it open across the reloads,
-  // until the last ones, from saves that are no state at all, fold it away again.
-  await openTune(session);
   let snap = (await step(session, "start from current before reloading", click("#start-current"))).snap;
   // What a reload must bring back, each part set the way a user sets it: an option through its button, a block
   // dragged to another row, a right alignment, a tag, the order of the first line, the view, and last a typed colour,
@@ -1457,8 +1393,6 @@ async function reloadChecks(session) {
 // ---------- 10: drag and drop ----------
 
 async function dragChecks(session, baseRaw) {
-  // The drags drop by position on the board, which a folded editor does not lay out.
-  await openTune(session);
   let snap = (await step(session, "start from current for dragging", click("#start-current"))).snap;
   // Enough to drag: two rows on the board and two pieces in the first line, three where the catalog has them, so
   // that a piece dropped in the middle cannot pass for one that went to the front.
@@ -1593,7 +1527,6 @@ async function dragChecks(session, baseRaw) {
  */
 async function emptyBoardChecks(session) {
   session.inv = INV.dnd;
-  await openTune(session);
   const tails = session.catalog.blocks.filter((block) => block.tail).map((block) => block.id);
   // A switch in each such element: the config lists the first one and leaves the others in the last row.
   const switches = tails.map((id) => session.catalog.tags.find((tag) => tag.block === id && tag.flag !== undefined)).filter(Boolean);
@@ -1642,7 +1575,6 @@ async function emptyBoardChecks(session) {
 // ---------- 11: width and scenarios ----------
 
 async function viewChecks(session) {
-  await openTune(session);
   await step(session, "start from current for the view", click("#start-current"));
   const widths = await session.page.evaluate(`window.__bt.$$("#width option").map((option) => option.value)`);
   check(INV.view, widths.length > 0, `${session.name}: #width offers no widths`);
@@ -1708,7 +1640,6 @@ function machinePaths(file) {
 }
 
 async function hostedChecks(session, file, fixtures) {
-  await openTune(session);
   const leaks = machinePaths(file);
   check(INV.import, leaks.length === 0, () => `${session.name}: the hosted page contains paths or the HUD config of the machine that built it: ${leaks.join("; ")}`);
   const boot = await session.page.evaluate(`({ rawConfig: window.HUD_BUILDER.rawConfig, columns: window.HUD_BUILDER.columns, widths: window.__bt.$$("#width option").map((option) => Number(option.value)) })`);
@@ -1741,7 +1672,6 @@ async function newcomerChecks(session) {
     const type = kindsFor(option.type).includes("json") ? "json" : option.type;
     check(INV.unsorted, type === newcomer.type, () => `${session.name}: the page treats ${newcomer.key} as ${option.type}, but its accepts text (${J(session.node.schema.find((entry) => entry.key === newcomer.key)?.accepts)}) makes it ${newcomer.type}`);
   }
-  await openTune(session);
   let snap = (await step(session, "start from current for the new keys", click("#start-current"))).snap;
   const present = await session.page.evaluate(`window.__bt.$("#unsorted-body") ? window.__bt.keysIn("#unsorted-body") : null`);
   if (!check(INV.unsorted, present !== null, `${session.name}: the page has unsorted options but no #unsorted-body`)) return;
@@ -1790,326 +1720,95 @@ async function newcomerChecks(session) {
   }
 }
 
-// ---------- 12: the styles, the copy step and the folded editor ----------
+// ---------- 12: bilingual UI, JSON export & safe import ----------
 
-// The page draws every card's picture at CARD_COLUMNS columns, whatever the preview's width, and never at a width
-// the config forces; each picture is compared with claude-hud's own render at that width.
-// The sticky HUD stays at the top while the visitor scrolls the cards under it. In a desktop window it must take
-// less than this share of the height: generous, since the tallest style leaves far more of a 1440×1000 window free,
-// yet small enough to catch a HUD that hides the very cards it is there to preview.
-const STAGE_SHARE = 0.6;
 const sizeOf = (layout) => `${layout.window.width}×${layout.window.height}`;
 
-/**
- * Clicks a style card where a visitor would, in its middle once it is scrolled into view: whatever the page shows at
- * that point takes the click, so a card hidden under the sticky HUD or the tray does not count as clicked. (A card
- * under something else is still clicked itself, so that the checks after it can go on; `onCard` says it was hidden.)
- */
-function clickCard(session, id, label) {
-  return step(session, label, `const card = bt.$$("#styles-body [data-style]").find((element) => element.dataset.style === ${J(id)});
-    if (!card) throw new Error("there is no card for the style " + ${J(id)});
-    card.scrollIntoView({ block: "center", inline: "nearest" });
-    const box = card.getBoundingClientRect();
-    const x = box.left + box.width / 2;
-    const y = box.top + box.height / 2;
-    const hit = document.elementFromPoint(x, y);
-    const onCard = hit !== null && card.contains(hit);
-    (onCard ? hit : card).click();
-    return { onCard, hit: bt.name(hit), x: Math.round(x), y: Math.round(y), layout: bt.layout(), exported: window.__builder.exportText() };`);
-}
-
-/** The page is no wider than the window, so it never scrolls sideways. */
-function pageWidthCheck(at, layout) {
-  check(INV.styles, layout.scrollWidth <= layout.clientWidth, () => `${at}: in a ${sizeOf(layout)} window the page is ${layout.scrollWidth} px wide (the window ${layout.clientWidth} px), so it scrolls sideways`);
-}
-
-/** The words that mark the card in use show on that card and on no other. */
-function cardMarkCheck(at, layout) {
-  const wrong = layout.cards.filter((card) => card.mark === null || (card.mark !== "none") !== (card.pressed === "true"));
-  check(INV.styles, wrong.length === 0, () => `${at}: in a ${sizeOf(layout)} window the in-use mark (.style-now) is wrong on ${J(wrong.map((card) => ({ id: card.id, pressed: card.pressed, display: card.mark })))}`);
-}
-
-/** The cards stand in `columns` columns, every picture shows all its lines, and with `fit` every line fits its picture. */
-function galleryChecks(at, layout, columns, fit) {
-  const lefts = [...new Set(layout.cards.map((card) => Math.round(card.left)))].sort((a, b) => a - b);
-  check(INV.styles, lefts.length === columns, () => `${at}: in a ${sizeOf(layout)} window the cards stand in ${lefts.length} column(s), their left edges at ${J(lefts)} px, not in ${columns}`);
-  for (const card of layout.cards) {
-    const picture = card.picture;
-    if (!check(INV.styles, picture !== null, () => `${at}: the card of ${card.id} has no picture`)) continue;
-    check(INV.styles, picture.scrollHeight <= picture.clientHeight + 1, () => `${at}: in a ${sizeOf(layout)} window the picture of ${card.id} needs ${picture.scrollHeight} px of height and has ${picture.clientHeight} px, so its last lines are cut off`);
-    if (fit) check(INV.styles, picture.widest <= picture.inner + 1, () => `${at}: in a ${sizeOf(layout)} window the widest line of ${card.id}'s picture takes ${picture.widest.toFixed(1)} px, but the picture has ${picture.inner.toFixed(1)} px inside its padding (its text at ${picture.fontSize} px), so the line is cut off`);
-  }
-}
-
-/**
- * A visitor's first look at the hosted page, then what each card and the copy step do, how the page lays out in a
- * desktop and a phone window, and the folded editor: opened and closed by its summary, kept across a reload, and
- * opened by the copy step's link to the paste box. What each style gives is worked out here in Node by the model
- * the page runs, from claude-hud's own defaults, and every picture is compared with claude-hud's own render.
- */
-async function styleChecks(session, file) {
-  const inv = INV.styles;
-  const node = session.node;
-  const styles = session.catalog.styles ?? [];
-  const ids = styles.map((style) => style.id);
-  check(inv, same(styles, node.catalog.styles ?? []), () => `${session.name}: the page's styles are not the ones built here from the plugin: first difference at ${firstDifference(styles, node.catalog.styles ?? [])}`);
-  if (!check(inv, styles.length > 0, `${session.name}: the page knows no styles, so it has no cards to pick from`)) return;
-  const plain = styles.filter((style) => style.plain).map((style) => style.id);
-  if (!check(inv, plain.length > 0, () => `${session.name}: none of the styles ${J(ids)} is the plugin's own look, so a first visit has no card to mark as in use`)) return;
-  // The page gets claude-hud's defaults as JSON, inside the page, and the model here gets them the same way.
-  const model = createModel({ base: JSON.parse(JSON.stringify(node.config.mergeConfig({}))), allKeys: node.allKeys, catalog: node.catalog, check: node.config.checkValue, rawConfig: {}, merge: node.config.mergeConfig });
-  const gives = new Map(styles.map((style) => [style.id, JSON.parse(JSON.stringify(model.raw(model.styled(style.id))))]));
-  // Every setting some style changes. The text to copy for a style states them all, changed by that style or not.
-  const pins = model.stylePins();
-  check(inv, pins.length > 0, `${session.name}: no style changes any setting, so what the copied text keeps went unchecked`);
-
-  // ---- a first visit: the plugin's own look, its card marked, the editor and the tray folded away ----
-  // (Errors the page reported while it loaded fail this first step, as they would any other.)
-  const first = await step(session, "a first visit", "return { layout: bt.layout(), exported: window.__builder.exportText() };");
-  if (!first.value) return;
-  const facts = first.value.layout;
-  const plainExport = first.value.exported;
-  const visit = `${session.name}: on a first visit`;
-  check(inv, same(facts.cards.map((card) => card.id), ids), () => `${visit}: the cards are ${J(facts.cards.map((card) => card.id))}, but the page knows the styles ${J(ids)}`);
-  check(inv, same(first.snap.pressedStyles, [plain[0]]), () => `${visit}: the cards marked as in use are ${J(first.snap.pressedStyles)}, not just ${plain[0]}, the plugin's own look`);
-  check(inv, facts.tuneOpen === false && facts.bodyTune === "closed" && facts.editorShown === false, () => `${visit}: the editor is not folded away: #tune is ${facts.tuneOpen ? "open" : "closed"}, body[data-tune] says ${J(facts.bodyTune)}, and the editor is ${facts.editorShown ? "" : "not "}drawn`);
-  check(inv, facts.tray === "none", () => `${visit}: the tray is displayed (${J(facts.tray)}) while the editor it belongs to is folded away`);
-  check(inv, first.snap.copyMainDisabled === false, () => `${visit}: #copy-main is ${first.snap.copyMainDisabled === null ? "missing" : "disabled"}`);
-  check(inv, first.snap.lines.length > 0, () => `${visit}: the preview is empty: ${J(first.snap.dom)}`);
-  // Each picture is claude-hud's own render of its style, in the first scenario at the cards' width.
-  const pictures = await session.page.evaluate(`window.__bt.$$("#styles-body [data-style]").map((card) => ({ id: card.dataset.style, lines: window.__builder.styleLines(card.dataset.style), shown: window.__bt.$$(".style-term .ln", card).map((line) => line.textContent) }))`);
-  for (const picture of pictures) {
-    if (!gives.has(picture.id)) continue;
-    let expected;
-    try {
-      expected = nodeRender(session, { ...gives.get(picture.id), forceMaxWidth: false }, SCENARIOS[0].id, CARD_COLUMNS);
-    } catch (error) {
-      fail(inv, `${session.name}: claude-hud's renderer throws on the style ${picture.id}: ${error.message}`);
-      continue;
+async function bilingualAndExportChecks(session) {
+  const inv = INV.i18n;
+  // Switch to English and check html lang, skin names, zero stray CJK in UI chrome & controls.
+  const en = (await step(session, "switching UI language to English", `
+    bt.click('#ui-lang [data-lang="en"]');
+    await bt.frames();
+    const firstTag = bt.$$("#palette-body [data-tag][aria-pressed='true']")[0];
+    if (firstTag) firstTag.click();
+    if (bt.isHidden(bt.$("#import-text"))) bt.click("#import-open");
+    bt.click("#tray-toggle");
+    // Collect visible text excluding sample HUD output (#preview), the 中文 toggle button itself,
+    // and native language names inside the HUD language selector.
+    const skip = (el) => Boolean(
+      el.closest("#preview") ||
+      el.closest('#ui-lang [data-lang="zh"]') ||
+      el.closest('[data-key="language"]') ||
+      el.closest("script, style")
+    );
+    const stray = [];
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (!parent || skip(parent) || bt.isHidden(parent)) continue;
+      const text = node.textContent.trim();
+      if (/[\u4e00-\u9fff]/.test(text)) stray.push(text);
     }
-    check(inv, expected.length > 0, () => `${session.name}: claude-hud draws nothing for the style ${picture.id} in the scenario ${SCENARIOS[0].id}, so its card has an empty picture`);
-    check(inv, sameLines(picture.lines, expected), () => `${session.name}: the picture on the card of ${picture.id} is not claude-hud's render of the style at ${CARD_COLUMNS} columns: ${linesDiff(picture.lines, expected)}`);
-    check(inv, same(picture.shown, picture.lines.map(stripAnsi)), () => `${session.name}: the card of ${picture.id} shows ${J(picture.shown)}, but its picture has the lines ${J(picture.lines.map(stripAnsi))}`);
-  }
-  pageWidthCheck(visit, facts);
-  // Two cards side by side at a desktop size.
-  galleryChecks(visit, facts, Math.min(2, styles.length), true);
-  cardMarkCheck(visit, facts);
-  // The plugin's own look changes nothing, and #copy-main copies the same as #copy would: the header, and every
-  // setting the styles change at the plugin's own value, for whoever comes back to this look from another style.
-  const firstCopy = await copyAndCheck(session, "a first visit, with #copy-main", {}, inv, "#copy-main");
-  if (firstCopy) {
-    const parts = copyParts(firstCopy.join("\n"));
-    check(inv, parts.changes.length === 0 && same(parts.kept.map((line) => line.slice(0, line.indexOf("="))), pins), () => `${visit}: the copied text has ${parts.changes.length} changes and keeps ${J(parts.kept.map((line) => line.slice(0, line.indexOf("="))))}, not no change and the settings the styles change, ${J(pins)}`);
-  }
-
-  // ---- each card, clicked where a visitor clicks it ----
-  let tallest = null;
-  let lastPressed = null;
-  // The config the text copied for the card before makes, starting from the plugin's defaults.
-  let before = null;
-  for (const style of styles) {
-    const { value, snap } = await clickCard(session, style.id, `clicking the card of ${style.id}`);
-    if (!value) continue;
-    const there = `${session.name}: after clicking the card of ${style.id}`;
-    lastPressed = snap.pressedStyles[0] ?? null;
-    check(inv, value.onCard, () => `${there}: the middle of the card, at (${value.x}, ${value.y}) in the window, shows ${value.hit ?? "nothing"} instead, so a click there misses the card (the sticky HUD is ${Math.round(value.layout.stage)} px tall)`);
-    const twin = model.styleOf(model.styled(style.id));
-    check(inv, same(snap.pressedStyles, [style.id]), () => `${there}: the cards marked as in use are ${J(snap.pressedStyles)}${twin !== style.id ? `; the style ${twin} comes first and gives the very same config, so this card can never be marked` : ""}`);
-    const raw = gives.get(style.id);
-    check(inv, isDeepStrictEqual(snap.raw, raw), () => `${there}: the page holds another config than the style gives: first difference at ${firstDifference(snap.raw, raw)}`);
-    let drawn = null;
-    try {
-      drawn = nodeRender(session, raw, snap.scenario, snap.width);
-    } catch (error) {
-      fail(inv, `${there}: claude-hud's renderer throws on the style's config: ${error.message}`);
-    }
-    if (drawn) check(inv, sameLines(snap.lines, drawn), () => `${there}: the preview (scenario ${snap.scenario}, width ${snap.width}) is not claude-hud's render of the style: ${linesDiff(snap.lines, drawn)}`);
-    check(inv, snap.selected === null, () => `${there}: the detail panel shows ${J(snap.selected)}, though picking a style selects no tag`);
-    if (style.plain) check(inv, value.exported === plainExport, () => `${there}: the text to copy is not the first visit's, though this style is the plugin's own look too: ${J(value.exported)}, not ${J(plainExport)}`);
-    else check(inv, value.exported !== plainExport, () => `${there}: the text to copy is the same as for ${plain[0]}, the plugin's own look: ${J(value.exported)}`);
-    // The text states every setting some style changes, so nothing of a style applied before stays behind: pasted
-    // over the config the previous card's text makes, it gives the HUD this card's preview shows.
-    const parts = copyParts(value.exported);
-    const settings = [...parts.changes, ...parts.kept];
-    const stated = settings.map((line) => line.slice(0, line.indexOf("=")));
-    const unstated = pins.filter((key) => !stated.includes(key));
-    check(inv, unstated.length === 0, () => `${there}: the text to copy does not state ${J(unstated)}, which other styles change, so their values would stay behind`);
-    if (before !== null) {
-      let over = null;
-      try {
-        over = nodeRender(session, applyLines(before.raw, settings), snap.scenario, snap.width);
-      } catch (error) {
-        fail(inv, `${there}: claude-hud's renderer throws on the text to copy applied over the style ${before.id}: ${error.message}`);
-      }
-      if (over) check(inv, sameLines(snap.lines, over), () => `${there}: pasted over the config the text of ${before.id} makes, the text to copy does not draw the preview: ${linesDiff(snap.lines, over)}`);
-    }
-    before = { id: style.id, raw: applyLines({}, settings) };
-    const layout = value.layout;
-    pageWidthCheck(there, layout);
-    cardMarkCheck(there, layout);
-    if (typeof layout.stage === "number" && (tallest === null || layout.stage > tallest.height)) tallest = { id: style.id, height: layout.stage, window: layout.window.height };
-  }
-  if (check(inv, tallest !== null, `${session.name}: the sticky HUD's height was never measured`)) {
-    check(inv, tallest.height / tallest.window < STAGE_SHARE, () => `${session.name}: with the style ${tallest.id} on, the sticky HUD is ${Math.round(tallest.height)} px tall, ${Math.round((tallest.height / tallest.window) * 100)}% of a ${DESKTOP.width}×${tallest.window} window; it may take less than ${Math.round(STAGE_SHARE * 100)}%`);
-  }
-
-  // ---- the copy step with changes: #copy-main copies them and says how many, as the tray does ----
-  let snap = (await step(session, "before copying a style's changes")).snap;
-  if (snap.diff.length === 0) {
-    const changing = styles.find((style) => !style.plain);
-    if (changing) snap = (await clickCard(session, changing.id, `clicking the card of ${changing.id} to have changes to copy`)).snap;
-    lastPressed = snap.pressedStyles[0] ?? null;
-  }
-  if (check(inv, snap.diff.length > 0, `${session.name}: no style changes anything from the plugin's own look, so copying changes went unchecked`)) {
-    const counted = (snap.useCount ?? "").match(/\d+/g) ?? [];
-    check(inv, same(counted, [snap.trayN]) && snap.trayN === String(snap.diff.length), () => `${session.name}: with ${snap.diff.length} changes #use-count says ${J(snap.useCount)} and #tray-n says ${J(snap.trayN)}`);
-    await copyAndCheck(session, `the style ${lastPressed}, with #copy-main`, {}, inv, "#copy-main");
-  }
-
-  // ---- the same first visit in a phone's window, in a browser of its own ----
-  let phone = null;
-  try {
-    phone = await openSession(`${session.name} at ${PHONE.width}×${PHONE.height}`, file, node, PHONE);
-  } catch (error) {
-    fail(inv, `${session.name}: the page could not be opened at ${PHONE.width}×${PHONE.height}: ${error.message}`);
-  }
-  if (phone) {
-    phone.inv = inv;
-    try {
-      const small = (await step(phone, "a first visit", "return bt.layout();")).value;
-      if (small) {
-        const at = `${phone.name}: on a first visit`;
-        pageWidthCheck(at, small);
-        // One card to a row; the lines are measured against their pictures only at the desktop size, since on a
-        // phone the page shrinks the text to a floor and lets a card clip what is still too wide. Said, not failed.
-        galleryChecks(at, small, 1, false);
-        cardMarkCheck(at, small);
-        const cut = small.cards.filter((card) => card.picture && card.picture.widest > card.picture.inner + 1);
-        if (cut.length > 0) console.log(`note: ${at}: pictures with lines wider than the room inside them: ${cut.map((card) => `${card.id} ${card.picture.widest.toFixed(1)} px in ${card.picture.inner.toFixed(1)} px (text at ${card.picture.fontSize} px)`).join("; ")}`);
-        if (small.stage / small.window.height >= STAGE_SHARE) console.log(`note: ${at}: the sticky HUD is ${Math.round(small.stage)} px tall, ${Math.round((small.stage / small.window.height) * 100)}% of the window`);
-      }
-      await openTune(phone);
-      const open = (await step(phone, "with the editor open", "return bt.layout();")).value;
-      if (open) {
-        const at = `${phone.name}: with the editor open`;
-        check(inv, open.tray !== "none", () => `${at}: the tray is not displayed (${J(open.tray)})`);
-        pageWidthCheck(at, open);
-      }
-    } catch (error) {
-      fail(inv, `${phone.name}: stopped at "${lastStep}": ${readable(phone.file, String(error?.stack ?? error))}`);
-    } finally {
-      sessions.delete(phone);
-      await phone.page.close().catch((error) => fail(INV.setup, `${phone.name}: closing the browser failed: ${error.message}`));
-    }
-  }
-
-  // ---- the folded editor: its summary opens and closes it with the tray, and a reload keeps the choice ----
-  // The page hears of a click on the summary from the toggle event, which comes after it; each step waits for it.
-  const toggle = (label, want) => step(session, label, `const before = bt.$("#tune").open;
-    bt.click("#tune > summary");
-    await bt.until(() => document.body.dataset.tune === ${J(want)}, "body[data-tune] to say " + ${J(want)});
-    return { before, layout: bt.layout(), saved: bt.savedTune() };`);
-  let toggled = (await toggle("clicking the summary of the folded editor", "open")).value;
-  if (toggled) {
-    const { before, layout, saved } = toggled;
-    const at = `${session.name}: after clicking the summary of the folded editor`;
-    check(inv, before === false, `${at}: the editor was open before the click, so opening it went unchecked`);
-    check(inv, layout.tuneOpen === true && layout.bodyTune === "open" && layout.editorShown === true, () => `${at}: #tune is ${layout.tuneOpen ? "open" : "closed"}, body[data-tune] says ${J(layout.bodyTune)}, and the editor is ${layout.editorShown ? "" : "not "}drawn`);
-    check(inv, layout.tray !== "none", () => `${at}: the tray is not displayed (${J(layout.tray)})`);
-    check(inv, same(saved, [true]), () => `${at}: the saved views say ${J(saved)} of the editor, not that it is open`);
-    pageWidthCheck(at, layout);
-  }
-  toggled = (await toggle("clicking the summary of the open editor", "closed")).value;
-  if (toggled) {
-    const { before, layout, saved } = toggled;
-    const at = `${session.name}: after clicking the summary of the open editor`;
-    check(inv, before === true, `${at}: the editor was not open before the click, so closing it went unchecked`);
-    check(inv, layout.tuneOpen === false && layout.editorShown === false, () => `${at}: #tune is ${layout.tuneOpen ? "still open" : "closed"} and the editor is ${layout.editorShown ? "still drawn" : "not drawn"}`);
-    check(inv, layout.tray === "none", () => `${at}: the tray is still displayed (${J(layout.tray)})`);
-    check(inv, same(saved, [false]), () => `${at}: the saved views say ${J(saved)} of the editor, not that it is folded away`);
-  }
-  // A style other than the one on, then the editor opened, then a reload: both come back.
-  const kept = styles.find((style) => !style.plain && style.id !== lastPressed) ?? styles.find((style) => style.id !== lastPressed) ?? styles[0];
-  const picked = (await clickCard(session, kept.id, `clicking the card of ${kept.id} before reloading`)).snap;
-  check(inv, same(picked.pressedStyles, [kept.id]), () => `${session.name}: after clicking the card of ${kept.id} the cards marked as in use are ${J(picked.pressedStyles)}`);
-  const keptState = (await toggle("opening the folded editor before reloading", "open")).snap;
-  await reloadSession(session);
-  let back = await step(session, "reloading with the editor open", "return bt.layout();");
-  if (back.value) {
-    const at = `${session.name}: after reloading with the editor open and the style ${kept.id} on`;
-    check(inv, back.value.tuneOpen === true && back.value.bodyTune === "open" && back.value.editorShown === true, () => `${at}: #tune is ${back.value.tuneOpen ? "open" : "closed"}, body[data-tune] says ${J(back.value.bodyTune)}, and the editor is ${back.value.editorShown ? "" : "not "}drawn`);
-    check(inv, back.value.tray !== "none", () => `${at}: the tray is not displayed (${J(back.value.tray)})`);
-    check(inv, same(back.snap.pressedStyles, [kept.id]), () => `${at}: the cards marked as in use are ${J(back.snap.pressedStyles)}`);
-    check(inv, same(observable(back.snap), observable(keptState)), () => `${at}: the page does not show the state it had: first difference at ${firstDifference(observable(back.snap), observable(keptState))}`);
-  }
-  await toggle("folding the editor away before reloading", "closed");
-  await reloadSession(session);
-  back = await step(session, "reloading with the editor folded away", "return bt.layout();");
-  if (back.value) {
-    const at = `${session.name}: after reloading with the editor folded away`;
-    check(inv, back.value.tuneOpen === false && back.value.bodyTune === "closed" && back.value.editorShown === false, () => `${at}: #tune is ${back.value.tuneOpen ? "open" : "closed"}, body[data-tune] says ${J(back.value.bodyTune)}, and the editor is ${back.value.editorShown ? "" : "not "}drawn`);
-    check(inv, back.value.tray === "none", () => `${at}: the tray is displayed (${J(back.value.tray)})`);
-    check(inv, same(back.snap.pressedStyles, [kept.id]), () => `${at}: the cards marked as in use are ${J(back.snap.pressedStyles)}, not ${kept.id}`);
-  }
-  // A style changed by hand is no longer any card's style, yet it began as one: the text to copy goes on stating
-  // every setting the styles change, and a reload keeps that.
-  const flag = node.catalog.tags.find((tag) => tag.flag !== undefined && !pins.includes(tag.flag) && !back.snap.on.includes(tag.id));
-  if (check(inv, flag !== undefined, `${session.name}: every tag with a switch is on or is changed by a style, so a style changed by hand went unchecked`)) {
-    const statedNow = "return (() => { const text = window.__builder.exportText(); return { text, keeps: window.__builder.keeps().map(([key]) => key) }; })();";
-    await openTune(session);
-    const tweaked = await step(session, `adding ${flag.id} to the style ${kept.id}`, `bt.palette(${J(flag.id)})[0].click(); ${statedNow}`);
-    const covers = (result, at) => {
-      if (!result.value) return;
-      const lines = copyParts(result.value.text);
-      const stated = [...lines.changes, ...lines.kept].map((line) => line.slice(0, line.indexOf("=")));
-      const unstated = pins.filter((key) => !stated.includes(key));
-      check(inv, result.snap.pressedStyles.length === 0, () => `${at}: the cards marked as in use are ${J(result.snap.pressedStyles)}, though the HUD is no card's style any more`);
-      check(inv, unstated.length === 0, () => `${at}: the text to copy does not state ${J(unstated)}, which the styles change, though this HUD began as the style ${kept.id}`);
+    return {
+      lang: document.documentElement.lang,
+      title: document.title,
+      skinOptions: [...bt.$("#skin").options].map((o) => [o.value, o.textContent]),
+      stray
     };
-    covers(tweaked, `${session.name}: after adding ${flag.id} to the style ${kept.id}`);
-    await copyAndCheck(session, `the style ${kept.id} with ${flag.id} added`, {}, inv);
-    await reloadSession(session);
-    const reloaded = await step(session, "reloading a style changed by hand", statedNow);
-    covers(reloaded, `${session.name}: after reloading the style ${kept.id} with ${flag.id} added`);
-    if (tweaked.value && reloaded.value) check(inv, reloaded.value.text === tweaked.value.text, () => `${session.name}: after a reload the text to copy for the style ${kept.id} with ${flag.id} added changed from ${clip(J(tweaked.value.text), 800)} to ${clip(J(reloaded.value.text), 800)}`);
-    await toggle("folding the editor away after changing a style by hand", "closed");
-  }
-  // On the hosted page the copy step links to the paste box, which lives in the folded editor: the link opens the
-  // editor and the box, and puts the cursor in it.
-  const link = (await step(session, "clicking the copy step's link to the paste box (#use-import)", `const before = { open: bt.$("#tune").open, importHidden: bt.$("#import").hidden };
-    bt.click("#use-import");
-    const active = document.activeElement;
-    return { before, open: bt.$("#tune").open, body: document.body.dataset.tune ?? null, importHidden: bt.$("#import").hidden, importShown: bt.rendered(bt.$("#import")), textShown: bt.rendered(bt.$("#import-text")), focused: active ? active.id : null, focusedName: bt.name(active), tray: getComputedStyle(bt.$("#tray")).display };`)).value;
-  if (link) {
-    const at = `${session.name}: after clicking #use-import`;
-    check(inv, link.before.open === false && link.before.importHidden === true, () => `${at}: before the click the editor was ${link.before.open ? "open" : "closed"} and the paste box ${link.before.importHidden ? "hidden" : "shown"}, so what the link opens went unchecked`);
-    check(inv, link.open === true && link.body === "open", () => `${at}: #tune is ${link.open ? "open" : "closed"} and body[data-tune] says ${J(link.body)}`);
-    check(inv, !link.importHidden && link.importShown && link.textShown, () => `${at}: the paste box (#import) is ${link.importHidden ? "hidden" : link.importShown ? "drawn" : "not drawn"} and its text field ${link.textShown ? "drawn" : "not drawn"}`);
-    check(inv, link.focused === "import-text", () => `${at}: the focus is on ${J(link.focusedName)}, not on #import-text`);
-    check(inv, link.tray !== "none", () => `${at}: the tray is not displayed (${J(link.tray)}), though the editor is open`);
-  }
+  `)).value;
+  check(inv, en && en.lang === "en", () => `${session.name}: html lang is ${J(en?.lang)}, expected "en"`);
+  check(inv, en && same(en.skinOptions, pageSkins.map((s) => [s.id, tSkin(s, "en")])), () => `${session.name}: English skin options are ${J(en?.skinOptions)}`);
+  check(inv, en && en.stray.length === 0, () => `${session.name}: stray CJK found in English mode: ${J(en?.stray.slice(0, 10))}`);
 
-  // ---- starting empty: no card is in use and there is nothing to copy, until a card is picked again ----
-  const emptied = (await step(session, "start empty", click("#start-empty"))).snap;
-  check(inv, emptied.pressedStyles.length === 0, () => `${session.name}: after start empty the cards marked as in use are ${J(emptied.pressedStyles)}`);
-  check(inv, emptied.copyDisabled === true && emptied.copyMainDisabled === true, () => `${session.name}: after start empty #copy is ${emptied.copyDisabled ? "disabled" : "enabled"} and #copy-main ${emptied.copyMainDisabled ? "disabled" : "enabled"}`);
-  const idle = (await step(session, "clicking #copy-main with nothing on the HUD", `bt.copied.length = 0; bt.interceptClipboard(); bt.click("#copy-main"); await new Promise((resolve) => setTimeout(resolve, 50)); return bt.copied.slice();`)).value;
-  check(inv, Array.isArray(idle) && idle.length === 0, () => `${session.name}: with nothing on the HUD #copy-main put ${J(idle)} on the clipboard`);
-  // A HUD built up from nothing never was a style: its text is the plain list of changes again.
-  const flagged = node.catalog.tags.find((tag) => tag.flag !== undefined);
-  if (flagged) {
-    const scratch = await step(session, `adding ${flagged.id} to an empty HUD`, `bt.palette(${J(flagged.id)})[0].click(); return window.__builder.keeps();`);
-    if (scratch.snap.pressedStyles.length === 0) check(inv, same(scratch.value, []), () => `${session.name}: after start empty and adding ${flagged.id}, the page still keeps ${J(scratch.value)} as they are, though this HUD never was a style`);
-    await copyAndCheck(session, `an empty HUD with ${flagged.id} added`, {}, inv);
-    await step(session, "start empty again", click("#start-empty"));
-  }
-  const again = await clickCard(session, kept.id, `clicking the card of ${kept.id} on an empty HUD`);
-  if (again.value) {
-    const at = `${session.name}: after clicking the card of ${kept.id} on an empty HUD`;
-    check(inv, again.value.onCard, () => `${at}: the middle of the card, at (${again.value.x}, ${again.value.y}) in the window, shows ${again.value.hit ?? "nothing"} instead, so a click there misses the card`);
-    check(inv, same(again.snap.pressedStyles, [kept.id]) && isDeepStrictEqual(again.snap.raw, gives.get(kept.id)), () => `${at}: the cards marked as in use are ${J(again.snap.pressedStyles)}, and the config differs from the style's at ${firstDifference(again.snap.raw, gives.get(kept.id))}`);
-    check(inv, again.snap.copyDisabled === false && again.snap.copyMainDisabled === false, () => `${at}: #copy is ${again.snap.copyDisabled ? "disabled" : "enabled"} and #copy-main ${again.snap.copyMainDisabled ? "disabled" : "enabled"}`);
+  // Reloading keeps English UI language.
+  await reloadSession(session);
+  const reloadedLang = await session.page.evaluate(`window.__builder.getView().uiLang`);
+  check(inv, reloadedLang === "en", () => `${session.name}: after reload uiLang is ${J(reloadedLang)}, expected "en"`);
+
+  // Switch back to Chinese and verify skin options & html lang.
+  const zh = (await step(session, "switching UI language back to Chinese", `
+    bt.click('#ui-lang [data-lang="zh"]');
+    await bt.frames();
+    return {
+      lang: document.documentElement.lang,
+      skinOptions: [...bt.$("#skin").options].map((o) => [o.value, o.textContent])
+    };
+  `)).value;
+  check(inv, zh && zh.lang === "zh-CN", () => `${session.name}: html lang is ${J(zh?.lang)}, expected "zh-CN"`);
+  check(inv, zh && same(zh.skinOptions, pageSkins.map((s) => [s.id, tSkin(s, "zh")])), () => `${session.name}: Chinese skin options are ${J(zh?.skinOptions)}`);
+
+  // Verify fresh defaults export empty JSON object {}, and tray tabs toggle cleanly.
+  const tabs = (await step(session, "checking tray tabs and default minimal config.json", `
+    if (!bt.$("#tray").classList.contains("open")) bt.click("#tray-toggle");
+    bt.click("#tab-json");
+    const jsonHiddenWhenJson = bt.$("#tray-view-json").hidden;
+    const diffHiddenWhenJson = bt.$("#tray-view-diff").hidden;
+    const defaultJson = bt.$("#json-out").textContent.trim();
+    bt.click("#tab-diff");
+    const jsonHiddenWhenDiff = bt.$("#tray-view-json").hidden;
+    const diffHiddenWhenDiff = bt.$("#tray-view-diff").hidden;
+    bt.click("#tab-json");
+    return { jsonHiddenWhenJson, diffHiddenWhenJson, defaultJson, jsonHiddenWhenDiff, diffHiddenWhenDiff };
+  `)).value;
+  check(inv, tabs && !tabs.jsonHiddenWhenJson && tabs.diffHiddenWhenJson && tabs.jsonHiddenWhenDiff && !tabs.diffHiddenWhenDiff,
+    () => `${session.name}: tray tabs failed to toggle views: ${J(tabs)}`);
+  check(inv, tabs && tabs.defaultJson === "{}", () => `${session.name}: fresh default config.json is ${J(tabs?.defaultJson)}, expected "{}"`);
+
+  // Verify mixed import strips unknown keys & local file paths cleanly.
+  const fileKey = session.node.catalog.fileKeys[0];
+  const mixed = { lineLayout: "compact", bogusSecret: "sk-secret", display: { showModel: true } };
+  if (fileKey) setPath(mixed, fileKey, "/Users/private/usage.json");
+  const imp = (await step(session, "importing mixed config with unknown key and local file path", `
+    const res = window.__builder.importConfig(${J(JSON.stringify(mixed))});
+    const stored = localStorage.getItem("claude-hud-builder-config") || "";
+    return { res, stored };
+  `)).value;
+  check(inv, imp && imp.res?.ok === true && imp.res.unknownCount === 1, () => `${session.name}: mixed import returned ${J(imp?.res)}`);
+  check(inv, imp && !imp.stored.includes("sk-secret") && !imp.stored.includes("/Users/private/usage.json"),
+    () => `${session.name}: stripped secrets/paths leaked into localStorage: ${J(imp?.stored)}`);
+  if (fileKey) {
+    check(inv, imp && imp.res?.strippedFilePaths === true, () => `${session.name}: strippedFilePaths was not reported: ${J(imp)}`);
   }
 }
 
@@ -2119,9 +1818,8 @@ async function styleChecks(session, file) {
 // the files cannot make, which test/invariants.test.mjs leaves to a real browser.
 // The colour tokens of every skin, which its file sets (src/builder.css's :root for the default).
 const SKIN_COLOURS = ["paper", "sheet", "field", "ink", "on-ink", "slate", "line", "marker", "marker-ink", "warn", "tray", "on-tray"];
-// The controls a visitor must still be able to press in every skin: the copy step, a style card, the list of skins
-// itself and the folded editor's summary.
-const SKIN_CONTROLS = ["#copy-main", "#styles-body [data-style]", "#skin", "#tune > summary"];
+// The main controls a visitor must still be able to press in every skin.
+const SKIN_CONTROLS = ["#copy", "#download-json", "#skin", "#mode-toggle", "#ui-lang [data-lang='en']", "#palette-body [data-tag]"];
 // What skinFacts gives of each element of the HUD, in its order.
 const HUD_STYLE = ["element", "color", "background-color", "background-image", "opacity", "font-family", "font-size", "font-weight", "font-style", "letter-spacing", "word-spacing", "text-transform", "text-shadow", "-webkit-text-fill-color"];
 // What the checks could not measure is said once, not failed.
@@ -2199,7 +1897,7 @@ function styleDifference(now, then) {
 /**
  * Picks `id` from #skin as a visitor does (the list's input and change events), lets the page measure itself on its
  * next frame, and reads what it shows: the saved views before and after, the skin's facts, whether the main controls
- * take a click, and what #copy-main copies.
+ * take a click, and what #copy copies.
  */
 const pickSkin = (id) => `const select = bt.$("#skin");
   if (!select) throw new Error("#skin is missing");
@@ -2213,9 +1911,9 @@ const pickSkin = (id) => `const select = bt.$("#skin");
   const hits = bt.hits(${J(SKIN_CONTROLS)});
   bt.copied.length = 0;
   bt.interceptClipboard();
-  bt.click("#copy-main");
+  bt.click("#copy");
   await new Promise((resolve) => setTimeout(resolve, 50));
-  return { before, after: bt.savedViews(), facts, hits, copied: bt.copied.slice(), exported: window.__builder.exportText(), search: location.search };`;
+  return { before, after: bt.savedViews(), facts, hits, copied: bt.copied.slice(), exported: window.__builder.exportJson(), search: location.search };`;
 const readSkin = () => `return { facts: bt.skinFacts(${J(SKIN_COLOURS)}), saved: bt.savedViews(), search: location.search };`;
 
 /** The skin in effect is `id`, on <html>, in the list and as the page itself says. */
@@ -2223,15 +1921,16 @@ function showsCheck(at, facts, id) {
   return check(INV.skins, facts.skin === id && facts.select === id && facts.said === id, () => `${at}: <html data-skin> says ${J(facts.skin)}, #skin shows ${J(facts.select)} and window.__builder.skin() says ${J(facts.said)}, not ${id}`);
 }
 
-/** A first visit: the default skin, and a list that offers every skin of src/skins.js in its order, by name. */
+/** A first visit: follows OS light/dark preference, and offers every skin of src/skins.js in its order. */
 function firstVisitCheck(at, facts) {
-  showsCheck(at, facts, DEFAULT_SKIN);
+  showsCheck(at, facts, facts.prefersDark ? DEFAULT_DARK_SKIN : DEFAULT_SKIN);
   check(INV.skins, same(facts.skins, pageSkins.map((skin) => skin.id)), () => `${at}: window.__builder.skins() gives ${J(facts.skins)}, not the ids of src/skins.js, ${J(pageSkins.map((skin) => skin.id))}`);
-  check(INV.skins, same(facts.options, pageSkins.map((skin) => [skin.id, skin.name])), () => `${at}: #skin offers ${J(facts.options)}, not the skins of src/skins.js in their order, ${J(pageSkins.map((skin) => [skin.id, skin.name]))}`);
+  const expectedOptions = pageSkins.map((skin) => [skin.id, tSkin(skin, facts.uiLang)]);
+  check(INV.skins, same(facts.options, expectedOptions), () => `${at}: #skin offers ${J(facts.options)}, not ${J(expectedOptions)}`);
 }
 
 /** Everything that must hold once `id` is picked, against `reference`, the same pick of the default skin. */
-function skinCheck(at, id, value, reference, colours, { pictures }) {
+function skinCheck(at, id, value, reference, colours) {
   const inv = INV.skins;
   const { facts } = value;
   showsCheck(at, facts, id);
@@ -2242,10 +1941,8 @@ function skinCheck(at, id, value, reference, colours, { pictures }) {
   // The HUD is the terminal's, the same in every skin: how each of its elements is drawn, and what is copied.
   const preview = styleDifference(facts.preview, reference.facts.preview);
   check(inv, preview === null, () => `${at}: the preview (#preview) is drawn otherwise than in the default skin: ${preview}`);
-  const picture = styleDifference(facts.picture, reference.facts.picture);
   check(inv, same(facts.around, reference.facts.around), () => `${at}: a box the HUD sits in filters, blends or fades it otherwise than in the default skin: ${J(facts.around)}, not ${J(reference.facts.around)}`);
-  check(inv, picture === null, () => `${at}: the first style card's picture is drawn otherwise than in the default skin: ${picture}`);
-  check(inv, same(value.copied, reference.copied) && value.exported === reference.exported, () => `${at}: #copy-main copies ${J(value.copied)}, but in the default skin ${J(reference.copied)}`);
+  check(inv, same(value.copied, reference.copied) && value.exported === reference.exported, () => `${at}: #copy copies ${J(value.copied)}, but in the default skin ${J(reference.copied)}`);
   // The page still fits its window, and the main controls take a click where they are drawn.
   check(inv, facts.layout.scrollWidth <= facts.layout.clientWidth, () => `${at}: in a ${sizeOf(facts.layout)} window the page is ${facts.layout.scrollWidth} px wide (the window ${facts.layout.clientWidth} px), so it scrolls sideways`);
   for (const hit of value.hits) {
@@ -2257,8 +1954,7 @@ function skinCheck(at, id, value, reference, colours, { pictures }) {
   if (hides === null) noteOnce(`the skin ${id}: the sticky HUD's background (${J(facts.stageBack)}) is in a form this test cannot measure, so whether it hides what scrolls under it went unchecked`);
   else check(inv, hides, () => `${at}: the sticky HUD's background, ${J(facts.stageBack)}, lets what scrolls under it show through, with no blur`);
   // The title and the lede stay readable where that is cheap to tell: each against the first background colour drawn
-  // under it, when that is one opaque colour with no picture over it. A gradient, a picture or a see-through colour is
-  // skipped here; test/invariants.test.mjs holds the skin's colour tokens to their contrast.
+  // under it, when that is one opaque colour with no picture over it.
   for (const [what, word] of [["the title (.top h1)", facts.words.title], ["the lede (.lede)", facts.words.lede]]) {
     const ground = readColour(word?.ground ?? null);
     const colour = readColour(word?.colour ?? null);
@@ -2268,13 +1964,6 @@ function skinCheck(at, id, value, reference, colours, { pictures }) {
     }
     const ratio = contrastOn(colour, ground);
     check(inv, ratio >= 4.5, () => `${at}: ${what} in ${word.colour} on ${word.ground} (the background of ${word.from}) has a contrast of ${ratio.toFixed(2)}, below 4.5`);
-  }
-  // Every card's picture shows all its lines; at a desktop size every line fits its picture, as in the default skin.
-  for (const card of facts.layout.cards) {
-    const shot = card.picture;
-    if (!check(inv, shot !== null, () => `${at}: the card of ${card.id} has no picture`)) continue;
-    check(inv, shot.scrollHeight <= shot.clientHeight + 1, () => `${at}: the picture of ${card.id} needs ${shot.scrollHeight} px of height and has ${shot.clientHeight} px, so its last lines are cut off`);
-    if (pictures) check(inv, shot.widest <= shot.inner + 1, () => `${at}: the widest line of ${card.id}'s picture takes ${shot.widest.toFixed(1)} px, but the picture has ${shot.inner.toFixed(1)} px inside its padding (its text at ${shot.fontSize} px), so the line is cut off`);
   }
   // Picking a skin saves that skin with the view, and changes nothing else that is saved: not the HUD, not the view.
   const others = (entries) => entries.map(({ key, state, view }) => ({ key, state, view: Object.fromEntries(Object.entries(view).filter(([field]) => field !== "skin")) }));
@@ -2286,23 +1975,22 @@ function skinCheck(at, id, value, reference, colours, { pictures }) {
  * Every skin picked in turn, the default first and last, each checked against the default's own pick in this same
  * window and state, so that a pass on the light terminal background is compared with the default on it.
  */
-async function skinPass(session, label, colours, options) {
+async function skinPass(session, label, colours) {
   let reference = null;
   for (const [index, id] of [DEFAULT_SKIN, ...pageSkins.map((skin) => skin.id).filter((entry) => entry !== DEFAULT_SKIN), DEFAULT_SKIN].entries()) {
     const { value } = await step(session, `${label}: picking the skin ${id} from #skin`, pickSkin(id));
     if (index === 0) {
       reference = value;
       if (!check(INV.skins, reference !== null, `${session.name}: ${label}: the default skin could not be picked, so no skin could be compared with it`)) return;
-      check(INV.skins, reference.copied.length === 1, () => `${session.name}: ${label}: in the default skin #copy-main copied ${J(reference.copied)}, so what each skin copies went unchecked`);
+      check(INV.skins, reference.copied.length === 1, () => `${session.name}: ${label}: in the default skin #copy copied ${J(reference.copied)}, so what each skin copies went unchecked`);
     }
-    if (value) skinCheck(`${session.name}: ${label}: after picking the skin ${id}`, id, value, reference, colours, options);
+    if (value) skinCheck(`${session.name}: ${label}: after picking the skin ${id}`, id, value, reference, colours);
   }
 }
 
 /**
- * Every skin at a desktop size, with the editor folded and then open over the light terminal background, and at a
- * phone's width in a browser of its own; then, once, what a reload keeps, what ?skin=<id> in the address does, and
- * what an unknown skin does, saved or in the address.
+ * Every skin at a desktop size (dark and light terminal themes) and at a phone's width in a browser of its own;
+ * then what a reload keeps, what ?skin=<id> in the address does, and what an unknown skin does.
  */
 async function skinChecks(session, file) {
   const inv = INV.skins;
@@ -2313,25 +2001,41 @@ async function skinChecks(session, file) {
   // ---- a first visit, in a browser that has never opened the page ----
   const first = await step(session, "a first visit", readSkin());
   if (first.value) firstVisitCheck(`${session.name}: on a first visit`, first.value.facts);
-  // A visitor who picked no skin has none saved, so they follow the default, also after it changes.
   if (first.value) check(inv, first.value.saved.every((entry) => (entry.view.skin ?? null) === null), () => `${session.name}: a first visit saved the skin ${J(first.value.saved.map((entry) => entry.view.skin))} with the view, though the visitor picked none`);
 
-  // ---- a HUD with something to lose: a style picked, another scenario and another width ----
-  const style = (session.catalog.styles ?? []).find((entry) => !entry.plain);
-  if (style) await clickCard(session, style.id, `clicking the card of ${style.id}`);
+  // ---- a HUD with something to lose: an extra tag added, another scenario and another width ----
   let snap = (await step(session, "before picking skins")).snap;
+  const offTag = session.catalog.tags.find((candidate) => !snap.on.includes(candidate.id));
+  if (offTag) snap = (await step(session, `add ${offTag.id}`, `bt.palette(${J(offTag.id)})[0].click();`)).snap;
   const scenario = SCENARIOS.find((entry) => entry.id !== snap.scenario);
   if (scenario) snap = (await step(session, `scenario ${scenario.id}`, `bt.$$("#scenarios [data-scenario]").find((element) => element.dataset.scenario === ${J(scenario.id)}).click();`)).snap;
   const widths = await session.page.evaluate(`window.__bt.$$("#width option").map((option) => Number(option.value))`);
   const width = widths.find((candidate) => candidate !== snap.width);
   if (width !== undefined) await step(session, `width ${width}`, `const select = bt.$("#width"); select.value = ${J(String(width))}; select.dispatchEvent(new Event("change", { bubbles: true }));`);
 
+  // ---- quick light/dark mode toggle button ----
+  const toggled = (await step(session, "toggling dark/light mode via #mode-toggle", `
+    const before = { skin: document.documentElement.dataset.skin, label: bt.$("#mode-toggle").textContent };
+    bt.click("#mode-toggle");
+    await bt.frames();
+    const mid = { skin: document.documentElement.dataset.skin, select: bt.$("#skin").value, label: bt.$("#mode-toggle").textContent };
+    bt.click("#mode-toggle");
+    await bt.frames();
+    const after = { skin: document.documentElement.dataset.skin, select: bt.$("#skin").value, label: bt.$("#mode-toggle").textContent };
+    return { before, mid, after };
+  `)).value;
+  if (toggled) {
+    const schemeOf = (id) => pageSkins.find((s) => s.id === id)?.scheme;
+    check(inv, schemeOf(toggled.mid.skin) !== schemeOf(toggled.before.skin) && toggled.mid.skin === toggled.mid.select && toggled.mid.label !== toggled.before.label,
+      () => `${session.name}: #mode-toggle did not switch color scheme: ${J(toggled)}`);
+    check(inv, toggled.after.skin === toggled.before.skin && toggled.after.label === toggled.before.label,
+      () => `${session.name}: #mode-toggle second click did not toggle back cleanly: ${J(toggled)}`);
+  }
+
   // ---- every skin at a desktop size ----
-  await skinPass(session, "with the editor folded", colours, { pictures: true });
-  await openTune(session);
+  await skinPass(session, "on the dark terminal background", colours);
   await step(session, "the light terminal background", `bt.$$("[data-theme]").find((element) => element.dataset.theme === "light").click();`);
-  await skinPass(session, "with the editor open, on the light terminal background", colours, { pictures: true });
-  await step(session, "folding the editor away", `bt.click("#tune > summary"); await bt.until(() => document.body.dataset.tune === "closed", "body[data-tune] to say closed");`);
+  await skinPass(session, "on the light terminal background", colours);
 
   // ---- once: what lasts, and what the address does ----
   if (check(inv, others.length >= 2, `${session.name}: src/skins.js lists fewer than two skins besides the default, so a skin in the address over a saved one went unchecked`)) {
@@ -2387,7 +2091,7 @@ async function skinChecks(session, file) {
       check(inv, Array.isArray(planted) && planted.length > 0, () => `${session.name}: no saved view was found to save an unknown skin with, so an unknown saved skin went unchecked`);
       await reloadSession(session);
       back = (await step(session, `reloading with an unknown skin saved${query === plain ? "" : " and an unknown ?skin="}`, readSkin())).value;
-      if (back) showsCheck(`${session.name}: after reloading with an unknown skin saved${query === plain ? "" : " and ?skin=nosuchskin in the address"}`, back.facts, DEFAULT_SKIN);
+      if (back) showsCheck(`${session.name}: after reloading with an unknown skin saved${query === plain ? "" : " and ?skin=nosuchskin in the address"}`, back.facts, back.facts.prefersDark ? DEFAULT_DARK_SKIN : DEFAULT_SKIN);
     }
     await address(plain);
   }
@@ -2404,9 +2108,7 @@ async function skinChecks(session, file) {
     try {
       const small = await step(phone, "a first visit", readSkin());
       if (small.value) firstVisitCheck(`${phone.name}: on a first visit`, small.value.facts);
-      await skinPass(phone, "with the editor folded", colours, { pictures: false });
-      await openTune(phone);
-      await skinPass(phone, "with the editor open", colours, { pictures: false });
+      await skinPass(phone, "on phone viewport", colours);
     } catch (error) {
       fail(inv, `${phone.name}: stopped at "${lastStep}": ${readable(phone.file, String(error?.stack ?? error))}`);
     } finally {
@@ -2485,12 +2187,11 @@ await withPage("hosted page", ["--hosted", "--plugin", pluginDir, "--out", hoste
     await group(session, INV.reload, () => emptyBoardChecks(session));
   }, { CLAUDE_CONFIG_DIR: builderDir });
 
-// The hosted page once more, as a visitor first sees it in a browser that has never opened it: the styles, the copy
-// step under them and the folded editor, in a desktop window and, in a second browser, in a phone's.
-const stylesFile = path.join(work, "styles", "index.html");
-await withPage("hosted page on a first visit", ["--hosted", "--plugin", pluginDir, "--out", stylesFile], stylesFile, plugin, [INV.styles],
+// Hosted page: bilingual UI switching, minimal config.json & /hud tray tabs, and safe import hardening.
+const i18nFile = path.join(work, "i18n", "index.html");
+await withPage("hosted page bilingual & export", ["--hosted", "--plugin", pluginDir, "--out", i18nFile], i18nFile, plugin, [INV.i18n],
   async (session) => {
-    await group(session, INV.styles, () => styleChecks(session, stylesFile));
+    await group(session, INV.i18n, () => bilingualAndExportChecks(session));
   }, { CLAUDE_CONFIG_DIR: builderDir });
 
 // The doctored plugin: its keys are checked in Node first, so a failure says whether the copy or the page is at fault.
@@ -2519,7 +2220,7 @@ if (doctored) {
 }
 
 // The hosted page once more, in a browser that has never opened it, for the page's own looks: every skin picked from
-// the list at a desktop and a phone width, with the editor folded and open; what a reload keeps; ?skin= in the address.
+// the list at a desktop and a phone width; what a reload keeps; ?skin= in the address.
 const skinsFile = path.join(work, "skins", "index.html");
 await withPage("hosted page in every skin", ["--hosted", "--plugin", pluginDir, "--out", skinsFile], skinsFile, plugin, [INV.skins],
   async (session) => {

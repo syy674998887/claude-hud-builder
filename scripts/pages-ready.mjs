@@ -18,7 +18,7 @@ function check() {
     if (error.status === 404) {
       return {
         ready: false,
-        message: "GitHub Pages 还没有开启（私有仓库在免费套餐下也用不了 Pages）。这次跳过发布，检查结果照常记录。开启方法见 README 的“第一次设置”。",
+        message: "GitHub Pages 还没有开启（私有仓库在免费套餐下也用不了 Pages）。这次跳过发布，检查结果照常记录。开启方法见 README.zh-CN.md 的“第一次设置”。",
       };
     }
     return { ready: false, warn: true, message: `没能读取 GitHub Pages 的设置，这次跳过发布：${error.message}` };

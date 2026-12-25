@@ -23,5 +23,8 @@ export const skins = [
 /** The skin src/builder.css draws by itself, in its :root block. It has no file in src/skins/. */
 export const ROOT_SKIN = "paper";
 
-/** The skin a first visit gets, and every visitor who never picked one. Any skin of the list. */
+/** The skin a first visit gets in light mode, and every visitor who never picked one. Any light skin of the list. */
 export const DEFAULT_SKIN = "paper";
+
+/** The skin a first visit gets when the system prefers dark mode (prefers-color-scheme: dark). Any dark skin of the list. */
+export const DEFAULT_DARK_SKIN = "night";

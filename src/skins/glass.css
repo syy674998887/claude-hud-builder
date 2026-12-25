@@ -89,16 +89,12 @@ html[data-skin="glass"] .hosted-note {
 }
 
 html[data-skin="glass"] .top h1 { text-shadow: 0 0 28px rgba(167, 139, 250, 0.45); }
-/* The style in use glows a little in the accent, besides its ring and the words 正在用. */
-html[data-skin="glass"] .style-card[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--marker), 0 0 26px -6px rgba(103, 232, 249, 0.55), var(--shadow-card); }
 
-/* The main buttons carry the aurora; pointing at one lifts it a little. */
-html[data-skin="glass"] .primary-btn,
+/* The main tray button carries the aurora; pointing at it lifts it a little. */
 html[data-skin="glass"] .tray .primary {
   border-color: transparent;
   background: linear-gradient(120deg, #67e8f9, #a5b4fc 60%, #d8b4fe);
 }
-html[data-skin="glass"] .primary-btn:hover:not(:disabled),
 html[data-skin="glass"] .tray .primary:hover:not(:disabled) {
   border-color: transparent;
   filter: brightness(1.1);

@@ -16,10 +16,11 @@ import { pluginRoot as findPlugin, readConfig } from "../paths.mjs";
 import { escapeHtml, stripAnsi } from "../src/ansi.js";
 import { parseAccepts } from "../src/accepts.js";
 import { buildCatalog, schemaFrom } from "../src/catalog.js";
-import { createModel, getPath, setPath } from "../src/model.js";
+import { createModel, getPath, sanitizeImport, setPath } from "../src/model.js";
+import { EN, tOption, UI } from "../src/i18n.js";
 import { OVERLAY } from "../src/overlay.js";
-import { CARD_COLUMNS, makeDemo, renderCard, renderHud, SCENARIOS } from "../src/sim.js";
-import { DEFAULT_SKIN, ROOT_SKIN, skins as pageSkins } from "../src/skins.js";
+import { makeDemo, renderHud, SCENARIOS } from "../src/sim.js";
+import { DEFAULT_DARK_SKIN, DEFAULT_SKIN, ROOT_SKIN, skins as pageSkins } from "../src/skins.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const pluginDir = findPlugin(process.argv[2] || process.env.CLAUDE_HUD_DIR);
@@ -47,7 +48,7 @@ const INV = {
   throws: "7 no action throws",
   actions: "7 actions do what they say",
   synthetic: "8 synthetic upstream",
-  styles: "9 styles",
+  importExport: "9 import & i18n",
   skins: "10 skins"
 };
 const failures = new Map();
@@ -242,10 +243,20 @@ function checkState(ctx, state, where, views) {
   }
   if (views.length === 0) return;
   const applied = applyLines(raw, out.diff.map(([key, value]) => `${key}=${JSON.stringify(value)}`));
+  const minimal = attempt(ctx.as(INV.throws), `${name}, ${where}: building minimalConfig`, () => model.minimalConfig(state));
+  if (minimal) {
+    for (const fileKey of ctx.catalog.fileKeys) {
+      if (getPath(minimal, fileKey) !== undefined) fail(ctx.as(INV.valid), `${name}, ${where}: minimalConfig includes file key ${fileKey}`);
+    }
+  }
   const previews = views.map((view) => {
     const preview = attempt(ctx.as(INV.exported), `${name}, ${where}, ${view.name}: rendering the preview`, () => draw(out.raw, view));
     const real = attempt(ctx.as(INV.exported), `${name}, ${where}, ${view.name}: rendering the exported config`, () => draw(applied, view));
     if (preview && real && !same(preview, real)) fail(ctx.as(INV.exported), `${name}, ${where}, ${view.name}: ${firstDifference(preview, real)}`);
+    if (minimal) {
+      const fromMinimal = attempt(ctx.as(INV.exported), `${name}, ${where}, ${view.name}: rendering minimalConfig`, () => draw(minimal, view));
+      if (preview && fromMinimal && !same(preview, fromMinimal)) fail(ctx.as(INV.exported), `${name}, ${where}, ${view.name} (minimalConfig): ${firstDifference(preview, fromMinimal)}`);
+    }
     return preview;
   });
   if (previews[0]) checkBoard(ctx, state, out.raw, previews[0], where, views[0]);
@@ -596,24 +607,12 @@ function walk(ctx, random, steps) {
         const expected = adding ? !fixedInCompact || tag.compactAlways === true : fixedInCompact && tag.compactAlways === true;
         if (model.isOn(state, id) !== expected) fail(ctx.as(INV.actions), `${ctx.name}, walk step ${step}: after ${adding ? "adding" : "removing"} tag ${id} the page says it is ${expected ? "off" : "on"}`);
       }
-    } else if (roll < 0.48) {
+    } else if (roll < 0.52) {
       const entry = pick(options);
       if (entry.values.length === 0) continue;
       const value = pick(entry.values);
       label = `set ${entry.key}=${json(value)}`;
       act(ctx, label, () => model.setOption(state, entry.key, value));
-    } else if (roll < 0.52) {
-      // A ready-made style picked on the page, which then marks the style it shows.
-      if (ctx.catalog.styles.length === 0) continue;
-      const style = pick(ctx.catalog.styles);
-      label = `apply style ${style.id}`;
-      const applied = attempt(ctx.as(INV.throws), `${ctx.name}: walk step ${step}: applying style ${style.id}`, () => model.styled(style.id));
-      if (applied) {
-        state = applied;
-        const named = attempt(ctx.as(INV.throws), `${ctx.name}: walk step ${step}: asking which style it shows`, () => model.styleOf(state));
-        const right = named !== undefined && named !== null && isDeepStrictEqual(model.flat(model.styled(named)), model.flat(state));
-        if (named !== undefined && !right) fail(ctx.as(INV.styles), `${ctx.name}, walk step ${step}: after applying style ${style.id} the page marks ${json(named)}`);
-      }
     } else if (roll < 0.64) {
       const id = pick(blockIds);
       const anchor = pick(blockIds);
@@ -669,335 +668,78 @@ function walk(ctx, random, steps) {
   return state;
 }
 
-// ---------- invariant 9: the ready-made styles ----------
+// ---------- invariant 9: safe import, minimal export, and bilingual coverage ----------
 
-const STYLE_FIELDS = ["id", "name", "blurb", "plain", "tags", "rows", "line", "rightAlign", "set"];
-const isMap = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-const twice = (list) => new Set(list).size !== list.length;
+function checkImportAndI18n(ctx) {
+  const inv = INV.importExport;
+  const opts = { allKeys: ctx.allKeys, fileKeys: ctx.catalog.fileKeys };
 
-/**
- * The catalog's styles name only what that catalog has, each in the cleaned shape with nothing in it twice,
- * and styleKeys is what every style resets: the layout, the separators, every colour and bar character, and
- * whatever some style sets, in the plugin's own order.
- */
-function styleProblems(catalog, schema) {
-  const problems = [];
-  const keys = new Set(schema.map((entry) => entry.key));
-  const tagIds = new Set(catalog.tags.map((tag) => tag.id));
-  const blockIds = new Set(catalog.blocks.map((block) => block.id));
-  const segmentIds = new Set(catalog.segments.map((segment) => segment.id));
-  const choices = new Set(catalog.tags.flatMap((tag) => [tag.blockWhen?.key, ...tag.options.map((option) => option.key)]).filter((key) => key?.startsWith("@")));
-  if (!Array.isArray(catalog.styles)) return [`the catalog's styles are ${json(catalog.styles)}`];
-  const seen = new Set();
-  for (const style of catalog.styles) {
-    const where = `style ${json(style?.id)}`;
-    if (!isMap(style) || !same(Object.keys(style).sort(), [...STYLE_FIELDS].sort())) {
-      problems.push(`${where} has the fields ${json(isMap(style) ? Object.keys(style) : style)}`);
-      continue;
-    }
-    if (typeof style.id !== "string" || style.id === "" || seen.has(style.id)) problems.push(`${where}: its id is empty, not text, or an earlier style's`);
-    seen.add(style.id);
-    if ([style.name, style.blurb].some((text) => typeof text !== "string" || text.trim() === "")) problems.push(`${where} has no name or no blurb`);
-    if (typeof style.plain !== "boolean") problems.push(`${where}: plain is ${json(style.plain)}`);
-    if (![style.tags, style.rows, style.line, style.rightAlign].every(Array.isArray) || !style.rows.every(Array.isArray) || !isMap(style.set)) {
-      problems.push(`${where} is not in the cleaned shape`);
-      continue;
-    }
-    if (style.tags.some((id) => !tagIds.has(id)) || twice(style.tags)) problems.push(`${where} names the tags ${json(style.tags)}`);
-    const listed = style.rows.flat();
-    if (listed.some((id) => !blockIds.has(id)) || twice(listed) || style.rows.some((row) => row.length === 0)) problems.push(`${where} has the rows ${json(style.rows)}`);
-    if (style.line.some((id) => !segmentIds.has(id)) || twice(style.line)) problems.push(`${where} leads the first line with ${json(style.line)}`);
-    if (style.rightAlign.some((id) => !blockIds.has(id)) || twice(style.rightAlign)) problems.push(`${where} pins ${json(style.rightAlign)}`);
-    for (const key of Object.keys(style.set)) {
-      const usable = key.startsWith("@") ? choices.has(key) : keys.has(key) && !catalog.boardKeys.includes(key) && !catalog.fileKeys.includes(key);
-      if (!usable) problems.push(`${where} sets ${key}`);
-    }
-    const more = style.tags.length + style.rows.length + style.line.length + style.rightAlign.length + Object.keys(style.set).length;
-    if (style.plain && more > 0) problems.push(`${where} stands for the plugin's defaults and still lists more`);
-  }
-  const reset = new Set([
-    ...["lineLayout", "showSeparators"].filter((key) => keys.has(key)), ...catalog.colorRoles.map((role) => role.key), ...catalog.barChars.map((bar) => bar.key),
-    ...catalog.styles.flatMap((style) => (isMap(style?.set) ? Object.keys(style.set) : [])).filter((key) => !key.startsWith("@"))
-  ]);
-  const expected = schema.map((entry) => entry.key).filter((key) => reset.has(key));
-  if (!same(catalog.styleKeys, expected)) problems.push(`styleKeys is ${json(catalog.styleKeys)}, not ${json(expected)}`);
-  return problems;
-}
-
-/** A style as someone could get it wrong: real entries mixed with unknown ones, repeats, refused values and wrong types. */
-function madeUpStyle(random, catalog, index) {
-  const pick = (list) => list[Math.floor(random() * list.length)];
-  const some = (list, most) => Array.from({ length: Math.floor(random() * (most + 1)) }, () => pick(list));
-  const strangers = ["ghost", "", 7, null, true, { id: "x" }, ["x"], "__proto__", "constructor"];
-  const wrong = () => pick(["text", 7, null, { id: "x" }, true]);
-  const listOf = (ids, most) => (random() < 0.15 ? wrong() : some([...ids, ...ids, ...strangers], most));
-  const offered = editable(catalog);
-  const pseudoKeys = catalog.tags.flatMap((tag) => tag.options.map((option) => option.key)).filter((key) => key.startsWith("@"));
-  const keys = [...catalog.styleKeys, ...catalog.keys, ...catalog.boardKeys, ...catalog.fileKeys, ...pseudoKeys, "no.such.key", "@nowhere", "__proto__", "constructor"];
-  const valueFor = (key) => {
-    const known = offered.find((entry) => entry.key === key)?.values ?? [];
-    if (known.length > 0 && random() < 0.6) return structuredClone(pick(known));
-    return pick([true, false, 0, -1, 1e9, 0.5, "", "sideways", "#zzzzzz", 214, "●", "far too long for one cell", null, [], {}, ["x"], { deep: [[1]] }, 10n, undefined]);
-  };
-  const style = { id: `made-up-${index}`, name: "made up", blurb: "made up" };
-  style.tags = listOf(catalog.tags.map((tag) => tag.id), 10);
-  style.rows = random() < 0.15 ? wrong() : Array.from({ length: Math.floor(random() * 5) }, () => (random() < 0.15 ? wrong() : some([...catalog.blocks.map((block) => block.id), ...strangers], 3)));
-  style.line = listOf(catalog.segments.map((segment) => segment.id), 5);
-  style.rightAlign = listOf(catalog.blocks.map((block) => block.id), 3);
-  style.set = random() < 0.1 ? wrong() : Object.fromEntries(some(keys, 12).map((key) => [key, valueFor(key)]));
-  if (random() < 0.15) style.plain = pick([true, false, "yes", 1, null]);
-  return style;
-}
-
-/**
- * Invariant 9 on one base. Applying a style, the catalog's or a made-up one, never throws (a), gives a state
- * the page can hand over (b), the same one every time, whatever was applied in between and whatever became of
- * the last one (c), that survives a reload (d), leaves every key outside what a style decides as the base has
- * it (g), and is recognised by styleOf (h). On the plugin's defaults a plain style is the HUD as it is (e), and
- * every catalog style draws something in every scenario (f). Copied with every key the styles change stated,
- * any catalog style pasted over any other gives the second one alone (l), and each one's card keeps to its
- * width whatever width the base forces (m).
- */
-function checkStyles(ctx, random, onDefaults) {
-  const { model, catalog, name } = ctx;
-  const inv = ctx.as(INV.styles);
-  const untouched = JSON.stringify(catalog);
-  const apply = (style, what) => attempt(inv, `${name}: applying ${what}`, () => model.styled(style));
-  const label = (style) => (typeof style?.id === "string" ? `style ${style.id}` : json(style));
-
-  // (a) What is not a style gives the HUD as it is.
-  const current = model.flat(model.fromCurrent());
-  for (const odd of ["no-such-style", "", null, undefined, 7, true, [], {}, { id: 7 }]) {
-    const state = apply(odd, `${json(odd)} as a style`);
-    if (state && !isDeepStrictEqual(model.flat(state), current)) fail(inv, `${name}: applying ${json(odd)} as a style is not the HUD as it is`);
+  // Non-objects are rejected.
+  for (const bad of [null, [], "text", 42, true]) {
+    const res = sanitizeImport(bad, opts);
+    if (res.ok || res.reason !== "notObject") fail(inv, `sanitizeImport(${json(bad)}) gave ${json(res)}`);
   }
 
-  const scope = new Set([...catalog.tags.flatMap((tag) => [tag.flag, tag.textKey, ...Object.keys(tag.off ?? {})]), ...catalog.boardKeys, ...catalog.styleKeys]);
-  const outside = ctx.allKeys.filter((key) => !scope.has(key));
-  const plain = { id: "made-up-plain", name: "plain", blurb: "plain", plain: true, tags: [], rows: [], line: [], rightAlign: [], set: {} };
-  const madeUp = [plain, ...Array.from({ length: 6 }, (_, index) => madeUpStyle(random, catalog, index))];
-  const trials = [...catalog.styles, ...madeUp];
-  const configs = [];
-  const states = [];
-  for (const [index, style] of trials.entries()) {
-    const given = structuredClone(style);
-    const state = apply(style, label(style));
-    if (!state) continue;
-    const where = `${label(style)} applied`;
-    // (b)
-    checkState(ctx, state, where, VIEWS);
-    const config = attempt(ctx.as(INV.throws), `${name}, ${where}: reading the config`, () => model.flat(state));
-    if (!config) continue;
-    if (index < catalog.styles.length) configs[index] = config;
-    states.push([state, where]);
-    // (c)
-    apply(trials[(index + 1) % trials.length], "another style in between");
-    const again = apply(style, `${label(style)} again`);
-    if (again && !isDeepStrictEqual(again, state)) fail(inv, `${name}: applying ${label(style)} twice gives two different states: ${json(state)} and ${json(again)}`);
-    if (!isDeepStrictEqual(style, given)) fail(inv, `${name}: applying ${label(style)} changes the style itself`);
-    // (d)
-    const restored = attempt(inv, `${name}, ${where}: adopting it as saved`, () => model.adopt(structuredClone(state)));
-    if (restored) {
-      const back = model.flat(restored);
-      const changed = ctx.allKeys.filter((key) => !isDeepStrictEqual(back[key], config[key]));
-      if (changed.length > 0) fail(inv, `${name}, ${where}: saving and restoring it changes ${changed.map((key) => `${key} from ${json(config[key])} to ${json(back[key])}`).join("; ")}`);
-    }
-    // (g)
-    const strays = outside.filter((key) => !isDeepStrictEqual(config[key], getPath(ctx.base, key)));
-    if (strays.length > 0) fail(inv, `${name}, ${where}: it changes ${strays.map((key) => `${key} from ${json(getPath(ctx.base, key))} to ${json(config[key])}`).join("; ")}, which no style decides`);
-    // The state is the caller's to change: changing it changes nothing a later call gives.
-    if (again) {
-      const kept = structuredClone(again);
-      act(ctx, `changing what ${label(style)} gave`, () => {
-        for (const tag of catalog.tags) model.addTag(again, tag.id);
-        for (const row of again.rows) row.push("ghost");
-        again.segments.reverse();
-        again.rightAlign.push("ghost");
-        again.opts.ghost = true;
-      });
-      const later = apply(style, `${label(style)} once more`);
-      if (later && !isDeepStrictEqual(later, kept)) fail(inv, `${name}: changing the state ${label(style)} gave changes what applying it gives next`);
-    }
+  // Wrong files like Claude Code settings.json with API tokens are rejected outright.
+  const settingsJson = { env: { ANTHROPIC_API_KEY: "sk-ant-secret" }, permissions: { allow: [] }, statusLine: { type: "command" } };
+  const wrong = sanitizeImport(settingsJson, opts);
+  if (wrong.ok || wrong.reason !== "notHudConfig") fail(inv, `settings.json should be rejected as notHudConfig, got ${json(wrong)}`);
+
+  // Empty object is valid (defaults).
+  const emptyRes = sanitizeImport({}, opts);
+  if (!emptyRes.ok || !same(emptyRes.clean, {})) fail(inv, `empty object should be accepted, got ${json(emptyRes)}`);
+
+  // Legacy layout formats are accepted and preserved; unrelated JSON using "layout" is rejected.
+  const legacy = JSON.parse(fs.readFileSync(path.join(HERE, "fixtures", "legacy.json"), "utf8"));
+  const legacyRes = sanitizeImport(legacy, opts);
+  if (!legacyRes.ok || !same(legacyRes.clean, legacy)) fail(inv, `legacy.json should be preserved, got ${json(legacyRes)}`);
+  const legacyStr = sanitizeImport({ layout: "separators" }, opts);
+  if (!legacyStr.ok || !same(legacyStr.clean, { layout: "separators" })) fail(inv, `legacy string layout should be preserved, got ${json(legacyStr)}`);
+  for (const bogus of [{ layout: "grid", apiKey: "sk-1" }, { layout: { type: "sidebar" }, token: "x" }]) {
+    const res = sanitizeImport(bogus, opts);
+    if (res.ok || res.reason !== "notHudConfig") fail(inv, `bogus layout ${json(bogus)} should be rejected, got ${json(res)}`);
   }
 
-  // (h) styleOf names the first style whose config a state has, and none when no style has it.
-  if (configs.filter(Boolean).length === catalog.styles.length) {
-    const recognised = (state, where) => {
-      const config = model.flat(state);
-      const at = configs.findIndex((look) => isDeepStrictEqual(look, config));
-      const expected = at < 0 ? null : catalog.styles[at].id;
-      const got = attempt(inv, `${name}, ${where}: asking which style it shows`, () => model.styleOf(state));
-      if (got !== undefined && got !== expected) fail(inv, `${name}, ${where}: styleOf gives ${json(got)}, the first style with this config is ${json(expected)}`);
-    };
-    for (const [state, where] of states) recognised(state, where);
-    recognised(model.empty(), "the empty HUD");
-    recognised(model.fromCurrent(), "the HUD as it is");
-    if (ctx.walked) recognised(ctx.walked, "the end of the random walk");
+  // Mixed config strips unknown keys and local file paths cleanly.
+  const fileKey = ctx.catalog.fileKeys[0];
+  const mixed = { lineLayout: "compact", secretToken: "sk-123", display: { showModel: true, rogueKey: "x" } };
+  if (fileKey) setPath(mixed, fileKey, "/Users/me/private/usage.json");
+  const mixedRes = sanitizeImport(mixed, opts);
+  if (!mixedRes.ok) fail(inv, `mixed config should be accepted after cleaning, got ${json(mixedRes)}`);
+  else {
+    if (mixedRes.unknownCount !== 2) fail(inv, `expected 2 unknown keys stripped, got ${mixedRes.unknownCount}`);
+    if (fileKey && !mixedRes.strippedFilePaths) fail(inv, `expected strippedFilePaths=true when ${fileKey} is present`);
+    if (fileKey && getPath(mixedRes.clean, fileKey) !== undefined) fail(inv, `file key ${fileKey} was not stripped`);
+    if ("secretToken" in mixedRes.clean || mixedRes.clean.display?.rogueKey !== undefined) fail(inv, `unknown keys leaked into clean config: ${json(mixedRes.clean)}`);
   }
 
-  // (l) The keys some catalog style changes are the pins. Stated on top of a style's changes they stand for the
-  // same HUD, and they are what lets one style follow another: whoever pastes a second style has the first
-  // one's values in the config, and only a stated key takes one back.
-  const pins = attempt(inv, `${name}: listing the keys the styles change`, () => model.stylePins());
-  if (pins) {
-    const again = attempt(inv, `${name}: listing the keys the styles change once more`, () => model.stylePins());
-    if (again && !isDeepStrictEqual(again, pins)) fail(inv, `${name}: stylePins gives two different lists`);
-    const strangers = pins.filter((key) => !ctx.allKeys.includes(key) || catalog.fileKeys.includes(key));
-    if (strangers.length > 0) fail(inv, `${name}: the styles' keys include ${strangers.join(", ")}, which the page never hands over`);
-    const stated = [];
-    for (const style of catalog.styles) {
-      const state = apply(style, label(style));
-      if (!state) continue;
-      const where = `${label(style)} with every style key stated`;
-      const read = attempt(ctx.as(INV.throws), `${name}, ${where}: reading the config`, () => ({ flat: model.flat(state), changes: model.diff(state), full: model.diff(state, pins), raw: model.raw(state) }));
-      if (!read) continue;
-      const fullKeys = read.full.map(([key]) => key);
-      const unpinned = read.changes.map(([key]) => key).filter((key) => !pins.includes(key));
-      if (unpinned.length > 0) fail(inv, `${name}: ${label(style)} changes ${unpinned.join(", ")}, which the styles' keys leave out`);
-      const dropped = [...read.changes.map(([key]) => key), ...pins].filter((key) => !fullKeys.includes(key));
-      if (dropped.length > 0) fail(inv, `${name}, ${where}: ${[...new Set(dropped)].join(", ")} ${dropped.length > 1 ? "are" : "is"} not stated`);
-      if (new Set(fullKeys).size !== fullKeys.length) fail(inv, `${name}, ${where}: a key is stated twice: ${fullKeys.join(", ")}`);
-      for (const [key, value] of read.full) {
-        if (catalog.fileKeys.includes(key)) fail(ctx.as(INV.valid), `${name}, ${where}: the file key ${key} is stated`);
-        if (!isDeepStrictEqual(value, read.flat[key])) fail(inv, `${name}, ${where}: ${key} is stated as ${json(value)}, the HUD has ${json(read.flat[key])}`);
-        const problem = ctx.check(key, value);
-        if (problem) fail(ctx.as(INV.valid), `${name}, ${where}: ${key}=${json(value)} would be refused (${problem})`);
-      }
-      const lines = linesOf(read.full);
-      // Pasted alone they draw the style, as its plain changes do.
-      const alone = applyLines(ctx.raw, lines);
-      for (const view of VIEWS) {
-        const preview = attempt(ctx.as(INV.exported), `${name}, ${where}, ${view.name}: rendering the preview`, () => draw(read.raw, view));
-        const real = attempt(ctx.as(INV.exported), `${name}, ${where}, ${view.name}: rendering the exported config`, () => draw(alone, view));
-        if (preview && real && !same(preview, real)) fail(ctx.as(INV.exported), `${name}, ${where}, ${view.name}: ${firstDifference(preview, real)}`);
-      }
-      stated.push({ style, lines, alone });
-    }
-    // One style over another is the second one: the plugin reads the same config either way.
-    const reads = (raw) => (ctx.merge ? ctx.merge(structuredClone(raw)) : raw);
-    for (const second of stated) {
-      const wanted = attempt(inv, `${name}: reading the config ${label(second.style)} makes`, () => reads(second.alone));
-      if (!wanted) continue;
-      for (const first of stated) {
-        if (first === second) continue;
-        const got = attempt(inv, `${name}: reading the config ${label(second.style)} makes over ${label(first.style)}`, () => reads(applyLines(first.alone, second.lines)));
-        if (!got) continue;
-        const left = ctx.allKeys.filter((key) => !catalog.fileKeys.includes(key) && !isDeepStrictEqual(getPath(got, key), getPath(wanted, key)));
-        if (left.length > 0) fail(inv, `${name}: ${label(second.style)} pasted over ${label(first.style)} keeps ${left.map((key) => `${key}=${json(getPath(got, key))}`).join(", ")} from the first`);
-      }
-    }
-  }
+  // Fresh defaults produce an empty minimal config object.
+  const minDefault = ctx.model.minimalConfig(ctx.model.fromCurrent());
+  if (!same(minDefault, {})) fail(inv, `defaults minimalConfig should be {}, got ${json(minDefault)}`);
 
-  // (m) A card draws its own number of columns, also where the base forces a width on the HUD.
-  for (const style of catalog.styles) {
-    const state = apply(style, label(style));
-    if (!state) continue;
-    const lines = attempt(inv, `${name}: drawing the card of ${label(style)}`, () => renderCard(hud, model.raw(state), { demo, now: NOW }));
-    if (!lines) continue;
-    const wide = lines.map((line) => [...stripAnsi(line)].length).filter((width) => width > CARD_COLUMNS);
-    if (wide.length > 0) fail(inv, `${name}: the card of ${label(style)} has a line of ${Math.max(...wide)} columns, more than its ${CARD_COLUMNS}`);
-  }
-
-  if (onDefaults) {
-    // (e)
-    const now = model.flat(model.fromCurrent());
-    for (const style of [...catalog.styles.filter((entry) => entry.plain), plain]) {
-      const state = apply(style, label(style));
-      if (!state) continue;
-      const changes = model.diff(state);
-      if (changes.length > 0) fail(inv, `${name}: ${label(style)} stands for the plugin's defaults but changes ${changes.map(([key, value]) => `${key}=${json(value)}`).join(", ")}`);
-      const config = model.flat(state);
-      const differs = ctx.allKeys.filter((key) => !isDeepStrictEqual(config[key], now[key]));
-      if (differs.length > 0) fail(inv, `${name}: ${label(style)} is not the HUD as it is: ${differs.map((key) => `${key}=${json(config[key])}`).join(", ")}`);
-    }
-    // (f)
-    for (const style of catalog.styles) {
-      const state = apply(style, label(style));
-      if (!state) continue;
-      for (const scenario of SCENARIOS) {
-        for (const width of [140, 72]) {
-          const lines = attempt(inv, `${name}: drawing ${label(style)} in scenario ${scenario.id}, width ${width}`, () => draw(model.raw(state), { scenario, width }));
-          if (lines && !lines.some((line) => stripAnsi(line).trim() !== "")) fail(inv, `${name}: ${label(style)} draws nothing in scenario ${scenario.id} at width ${width}`);
-        }
-      }
+  // English dictionary has zero stray CJK characters (except native language names under "language").
+  const nonLangEn = { ...EN, options: Object.fromEntries(Object.entries(EN.options).filter(([k]) => k !== "language")) };
+  if (/[\u4e00-\u9fff]/.test(JSON.stringify(nonLangEn))) fail(inv, "EN dictionary contains stray CJK characters");
+  for (const skin of pageSkins) if (!EN.skins[skin.id]) fail(inv, `skin ${skin.id} missing English name`);
+  for (const group of ctx.catalog.groups) if (!EN.groups[group.id]) fail(inv, `group ${group.id} missing English title`);
+  if (!EN.groups.unsorted) fail(inv, "EN.groups.unsorted missing English title");
+  for (const seg of ctx.catalog.segments) if (seg.known && !EN.segments[seg.id]) fail(inv, `segment ${seg.id} missing English title`);
+  for (const blk of ctx.catalog.blocks) if (blk.known && !EN.blocks[blk.id]) fail(inv, `block ${blk.id} missing English title`);
+  for (const tag of ctx.catalog.tags) if (!tag.auto && !EN.tags[tag.id]?.title) fail(inv, `tag ${tag.id} missing English title`);
+  for (const sc of SCENARIOS) if (!EN.scenarios[sc.id]?.title || !EN.scenarios[sc.id]?.note) fail(inv, `scenario ${sc.id} missing English wording`);
+  for (const opt of [...ctx.catalog.tags.flatMap((t) => t.options), ...ctx.catalog.globals]) {
+    if (opt.key === "language" || opt.source === "upstream") continue;
+    const tr = tOption(opt, "en", "");
+    if (/[\u4e00-\u9fff]/.test(JSON.stringify({ title: tr.title, desc: tr.desc, unit: tr.unit, placeholder: tr.placeholder, choices: tr.choices }))) {
+      fail(inv, `option ${opt.key} still contains CJK after English translation`);
     }
   }
-  if (JSON.stringify(catalog) !== untouched) fail(inv, `${name}: applying styles changes the catalog`);
-}
-
-/**
- * (i) A style list that names what the plugin does not have, what a style may not write, entries twice, an id
- * twice, no usable words and a plain style with more in it: the catalog keeps none of that, notes each, and
- * every style that survives applies cleanly. A list with no styles gives no styles and only what every style
- * would reset.
- */
-function checkCleaning(ctx) {
-  const inv = INV.styles;
-  const { catalog } = ctx;
-  const schema = catalog.schema;
-  const tag = catalog.tags[0]?.id;
-  const block = catalog.blocks.find((entry) => !entry.tail)?.id;
-  const segment = catalog.segments[0]?.id;
-  const key = catalog.styleKeys[0];
-  if ([tag, block, segment, key].includes(undefined)) {
-    fail(inv, "made-up styles: the catalog has no tag, element, first-line piece or style key to build them from");
-    return;
-  }
-  const value = schema.find((entry) => entry.key === key)?.default;
-  const unknown = ["zz-no-such-tag", "zz-no-such-element", "zz-no-such-piece", "zz.noSuchKey", "@zzNoSuchChoice"];
-  const [noTag, noBlock, noSegment, noKey, noChoice] = unknown;
-  const forbidden = [catalog.boardKeys[0], catalog.fileKeys[0]].filter((entry) => entry !== undefined);
-  const list = [
-    {
-      id: "mixed", name: "混合", blurb: "认识的和不认识的都有",
-      tags: [tag, noTag, tag], rows: [[block, noBlock], [block]], line: [segment, noSegment, segment], rightAlign: [block, noBlock, block],
-      set: { [key]: value, [noKey]: 1, [noChoice]: "x", ...Object.fromEntries(forbidden.map((entry) => [entry, []])) }
-    },
-    { id: "mixed", name: "同名", blurb: "和前面那套是同一个 id" },
-    { id: "nameless", name: " ", blurb: "" },
-    { name: "没有 id", blurb: "没有 id" },
-    { id: "plain-and-more", name: "默认", blurb: "插件默认", plain: true, tags: [tag], rows: [[block]], line: [segment], rightAlign: [block], set: { [key]: value } },
-    { id: "survivor", name: "留下", blurb: "什么问题都没有", tags: [tag], rows: [[block]], line: [segment], set: { [key]: value } }
-  ];
-  const made = attempt(inv, "building a catalog with made-up styles", () => buildCatalog(structuredClone(schema), OVERLAY, list));
-  if (!made) return;
-  if (!isDeepStrictEqual(JSON.parse(JSON.stringify(made)), made)) fail(inv, "made-up styles: the catalog does not survive JSON unchanged");
-  for (const problem of styleProblems(made, schema)) fail(inv, `made-up styles: ${problem}`);
-  const ids = made.styles.map((style) => style.id);
-  if (!same(ids, ["mixed", "plain-and-more", "survivor"])) fail(inv, `made-up styles: the catalog keeps ${json(ids)}`);
-  const mixed = made.styles.find((style) => style.id === "mixed");
-  const left = { tags: [tag], rows: [[block]], line: [segment], rightAlign: [block], set: { [key]: value } };
-  if (mixed && !Object.entries(left).every(([field, kept]) => isDeepStrictEqual(mixed[field], kept))) fail(inv, `made-up styles: what is left of the mixed style is ${json(mixed)}`);
-  const notes = made.notes.filter((note) => note.kind === "stale-style");
-  const about = (id, text) => notes.filter((note) => note.id === id && (text === undefined || note.detail.includes(text)));
-  for (const thing of [...unknown, ...forbidden]) if (about("mixed", thing).length === 0) fail(inv, `made-up styles: no note says the mixed style names ${thing}`);
-  if (about("mixed", tag).length < 1 || about("mixed", block).length < 2 || about("mixed", segment).length < 1) fail(inv, "made-up styles: not every entry listed twice is noted");
-  if (about("mixed").length < unknown.length + forbidden.length + 6) fail(inv, `made-up styles: the mixed style and the one that repeats its id have only ${about("mixed").length} notes`);
-  if (about("plain-and-more").length < 5) fail(inv, `made-up styles: the plain style with more in it has only ${about("plain-and-more").length} notes`);
-  if (about("nameless").length < 1 || notes.filter((note) => note.id === undefined).length < 1) fail(inv, "made-up styles: the styles without usable words or id are not both noted");
-  // The styles list adds notes of its own kind and changes no other note.
-  const others = (list) => list.filter((note) => note.kind !== "stale-style");
-  if (!isDeepStrictEqual(others(made.notes), others(catalog.notes))) fail(inv, `made-up styles: the notes of other kinds are ${json(others(made.notes))} instead of ${json(others(catalog.notes))}`);
-
-  const model = attempt(inv, "made-up styles: building the model", () => createModel({ base: ctx.base, allKeys: ctx.allKeys, catalog: made, check: ctx.check, rawConfig: ctx.raw, merge: ctx.merge }));
-  if (model) {
-    const madeCtx = { ...ctx, catalog: made, model, name: `${ctx.name}, made-up styles`, as: () => inv };
-    for (const style of made.styles) {
-      const state = attempt(inv, `made-up styles: applying ${style.id}`, () => model.styled(style.id));
-      if (state) checkState(madeCtx, state, `style ${style.id} applied`, VIEWS);
-    }
-  }
-  for (const nothing of [[], null, "styles"]) {
-    const none = attempt(inv, `building a catalog with ${json(nothing)} as its styles`, () => buildCatalog(structuredClone(schema), OVERLAY, nothing));
-    if (!none) continue;
-    if (!same(none.styles, [])) fail(inv, `${json(nothing)} as the styles gives the styles ${json(none.styles)}`);
-    for (const problem of styleProblems(none, schema)) fail(inv, `${json(nothing)} as the styles: ${problem}`);
-  }
+  if (!UI.zh || !UI.en) fail(inv, "UI must export both zh and en");
 }
 
 // ---------- invariant 10: the page's skins ----------
 
-// A skin restyles the page around the HUD and never the HUD (页面风格 in README.md). src/skins.js lists the skins: the
+// A skin restyles the page around the HUD and never the HUD (Page Skins in README.md). src/skins.js lists the skins: the
 // first is the default look, the :root block of src/builder.css, and each other one is src/skins/<id>.css. Each file
 // is held here to every rule for skins that a reading of its text can check, and the built page to carrying them all
 // and to picking the skin before it is drawn; the browser test checks the rest in Chrome. None of this trusts the
@@ -1008,8 +750,8 @@ const SKIN_COLOURS = ["paper", "sheet", "field", "ink", "on-ink", "slate", "line
 // Text, what it sits on, and the least contrast between the two (WCAG's ratio).
 const SKIN_CONTRAST = [["ink", "paper", 7], ["ink", "sheet", 7], ["ink", "field", 7], ["slate", "paper", 4.5], ["slate", "sheet", 4.5],
   ["on-ink", "ink", 4.5], ["marker-ink", "marker", 4.5], ["warn", "paper", 4.5], ["warn", "sheet", 4.5], ["on-tray", "tray", 7]];
-// Selectors that reach the HUD (the preview, the cards' pictures, their lines), and its colour classes.
-const HUD_SELECTOR = /\.(?:term|style-term|ln|dim|stage-empty)(?![\w-])|#preview(?![\w-])/;
+// Selectors that reach the HUD (the preview and its lines), and its colour classes.
+const HUD_SELECTOR = /\.(?:term|ln|dim|stage-empty)(?![\w-])|#preview(?![\w-])/;
 const HUD_COLOUR_CLASS = /\.c-[\w-]/;
 // What a skin leaves alone there: the HUD's colours, and what sets its text out in columns.
 const HUD_PROPERTY = /^(?:background(?:-[a-z-]+)?|color|-webkit-text-fill-color|-webkit-text-stroke(?:-[a-z-]+)?|opacity|filter|mix-blend-mode|font(?:-[a-z-]+)?|letter-spacing|word-spacing|white-space|tab-size|text-transform|text-shadow)$/;
@@ -1271,6 +1013,8 @@ function skinListProblems() {
   }
   const ids = pageSkins.map((skin) => skin?.id);
   if (!ids.includes(DEFAULT_SKIN)) problems.push(`DEFAULT_SKIN is ${json(DEFAULT_SKIN)}, which src/skins.js does not list`);
+  if (!ids.includes(DEFAULT_DARK_SKIN)) problems.push(`DEFAULT_DARK_SKIN is ${json(DEFAULT_DARK_SKIN)}, which src/skins.js does not list`);
+  if (pageSkins.find((skin) => skin?.id === DEFAULT_DARK_SKIN)?.scheme !== "dark") problems.push(`DEFAULT_DARK_SKIN (${json(DEFAULT_DARK_SKIN)}) does not have scheme "dark"`);
   if (!ids.includes(ROOT_SKIN)) problems.push(`ROOT_SKIN is ${json(ROOT_SKIN)}, which src/skins.js does not list`);
   return problems;
 }
@@ -1437,12 +1181,20 @@ function pickerProblems(script, storeKey) {
     );
   }
   if (two !== undefined) cases.push([`?skin=${two} with ${one} saved`, `?skin=${two}`, saved(one), two]);
-  for (const [label, search, storage, want] of cases) {
+  const allCases = [
+    ...cases.map((entry) => [...entry, false]),
+    ["a first visit in system dark mode", "", {}, DEFAULT_DARK_SKIN, true],
+    ["an unknown skin saved in system dark mode", "", saved("nosuchskin"), DEFAULT_DARK_SKIN, true],
+    [`?skin=${DEFAULT_SKIN} in system dark mode`, `?skin=${DEFAULT_SKIN}`, {}, DEFAULT_SKIN, true],
+    [`${DEFAULT_SKIN} saved in system dark mode`, "", saved(DEFAULT_SKIN), DEFAULT_SKIN, true]
+  ];
+  for (const [label, search, storage, want, dark] of allCases) {
     const dataset = {};
     const context = { URLSearchParams, location: { search }, document: { documentElement: { dataset } } };
     // A browser can refuse storage to a page (some do to local files), or a page can have none.
     if (storage === "refuses") context.localStorage = { getItem: () => { throw new Error("The operation is insecure."); } };
     else if (storage !== "none") context.localStorage = { getItem: (key) => (Object.hasOwn(storage, key) ? storage[key] : null) };
+    if (dark) context.matchMedia = (query) => ({ matches: query === "(prefers-color-scheme: dark)" });
     try {
       vm.runInNewContext(script, context, { timeout: 2000 });
     } catch (error) {
@@ -1585,7 +1337,7 @@ const version = (() => {
   return "unknown";
 })();
 console.log(`claude-hud ${version} at ${pluginDir}`);
-console.log(`keys ${allKeys.length}, tags ${catalog.tags.length}, elements ${catalog.blocks.length}, first-line pieces ${catalog.segments.length}, styles ${catalog.styles?.length}, catalog notes (soft drift) ${catalog.notes.length}, page skins ${Array.isArray(pageSkins) ? pageSkins.length : "none"}`);
+console.log(`keys ${allKeys.length}, tags ${catalog.tags.length}, elements ${catalog.blocks.length}, first-line pieces ${catalog.segments.length}, catalog notes (soft drift) ${catalog.notes.length}, page skins ${Array.isArray(pageSkins) ? pageSkins.length : "none"}`);
 console.log(`random walk seed ${seed} (HUD_TEST_SEED=${seed} replays it)`);
 console.log(`bases: ${contexts.map((ctx) => ctx.name).join(", ")}`);
 
@@ -1862,24 +1614,6 @@ function synthetic() {
   const walked = walk(ctx, mulberry32(seed ^ 0x5eed), 200);
   for (const view of VIEWS) attempt(INV.synthetic, `rendering the synthetic plugin's state in ${view.name}`, () => draw(ctx.model.raw(walked), view));
 
-  // 9j: the styles name only what this plugin has, what they named that it lacks is noted, and they still apply.
-  for (const problem of styleProblems(fake, doctored.schema)) fail(INV.synthetic, `styles: ${problem}`);
-  const fakeKeys = new Set(keys);
-  const has = {
-    tag: (id) => fake.tags.some((tag) => tag.id === id), block: (id) => fake.blocks.some((block) => block.id === id),
-    segment: (id) => fake.segments.some((segment) => segment.id === id), key: (key) => key.startsWith("@") || fakeKeys.has(key)
-  };
-  for (const style of catalog.styles) {
-    const named = [
-      ...style.tags.filter((id) => !has.tag(id)), ...[...style.rows.flat(), ...style.rightAlign].filter((id) => !has.block(id)),
-      ...style.line.filter((id) => !has.segment(id)), ...Object.keys(style.set).filter((key) => !has.key(key))
-    ];
-    for (const thing of named) {
-      if (!fake.notes.some((note) => note.kind === "stale-style" && note.id === style.id && note.detail.includes(thing))) fail(INV.synthetic, `style ${style.id} names ${thing}, which the synthetic plugin lacks, and no note says so`);
-    }
-  }
-  checkStyles(ctx, mulberry32(seed ^ 0x57e1e), false);
-
   // States crossing between builds, both ways.
   const real = contexts[0];
   const forward = attempt(INV.synthetic, "the synthetic page adopting a state saved by today's page", () => ctx.model.adopt(JSON.parse(JSON.stringify(real.walked ?? real.model.fromCurrent()))));
@@ -1895,11 +1629,9 @@ function synthetic() {
 }
 synthetic();
 
-// ---------- 9. the ready-made styles ----------
+// ---------- 9. safe import, minimal export, and bilingual coverage ----------
 
-for (const problem of styleProblems(catalog, schema)) fail(INV.styles, problem);
-checkCleaning(contexts[0]);
-for (const [index, ctx] of contexts.entries()) checkStyles(ctx, mulberry32(seed + 7919 * (index + 1)), index === 0);
+checkImportAndI18n(contexts[0]);
 
 // ---------- 10. the page's skins ----------
 

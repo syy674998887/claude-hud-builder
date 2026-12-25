@@ -6,9 +6,13 @@ import { renderLines } from "hud/render/index.ts";
 import { getUsageFromStdin, isContextUnreported } from "hud/stdin.ts";
 import { ansiToHtml, escapeHtml, xterm256 } from "./ansi.js";
 import { buildCatalog, holds } from "./catalog.js";
-import { createModel, getPath } from "./model.js";
-import { makeDemo, renderCard, renderHud, SCENARIOS } from "./sim.js";
-import { DEFAULT_SKIN, skins } from "./skins.js";
+import {
+  detectUiLang, EN, listWords, tBarChar, tBlock, tColorName, tColorRole, tGroup, tOption, tScenario, tSegment, tSkin, tTag,
+  UI, UI_LANGS
+} from "./i18n.js";
+import { createModel, getPath, sanitizeImport, setPath } from "./model.js";
+import { makeDemo, renderHud, SCENARIOS } from "./sim.js";
+import { DEFAULT_DARK_SKIN, DEFAULT_SKIN, skins } from "./skins.js";
 
 // configProblems is read through the namespace: an older claude-hud without it still loads the page.
 const { checkValue, mergeConfig } = hudConfig;
@@ -17,12 +21,13 @@ const boot = window.HUD_BUILDER;
 const hud = { renderLines, mergeConfig, checkValue, setLanguage, getUsageFromStdin, isContextUnreported };
 const catalog = buildCatalog(boot.schema);
 // ?now=<ms> pins the page's clock, so a test can render the same instant in Node.
-const pinned = Number(new URLSearchParams(location.search).get("now"));
+const searchParams = new URLSearchParams(location.search);
+const pinned = Number(searchParams.get("now"));
 const now = Number.isFinite(pinned) && pinned > 0 ? pinned : Date.now();
 const demo = makeDemo(now);
 // The work in progress. Builds of the page come and go (the hosted one daily), so it is read back through model.adopt.
 const STORE = "claude-hud-builder-v1";
-// A config.json the visitor pasted. It stays in this browser.
+// A sanitized config.json the visitor imported. It stays in this browser.
 const PASTED = "claude-hud-builder-config";
 const PASTE_LIMIT = 64 * 1024; // claude-hud itself ignores a bigger config.json
 // It also ignores one that nests deeper than this or uses one of these keys anywhere (readConfigFile in its config.ts).
@@ -34,17 +39,16 @@ const FIRST_LINE = catalog.blocks.find((block) => block.firstLine)?.id;
 const TAIL = catalog.blocks.filter((block) => block.tail).map((block) => block.id);
 // Two layout facts the catalog has no words for, named here so that they degrade safely: if claude-hud drops the
 // key, the custom text sits at the end of the first line and the board shows no file-list row.
-// The fixed piece whose options include this key (the custom text) sits at the start of the first line while it holds.
 const FIXED_AT_START = { key: "display.customLinePosition", is: "first" };
-// The renderer prints the git file list on its own line after the rows while the tag that owns this key is on and
-// the key is set.
 const FILE_LIST_KEY = "gitStatus.showFileStats";
-// The ready-made looks. Each is drawn on a card at one fixed width (CARD_COLUMNS), whatever the preview's.
-const STYLES = Array.isArray(catalog.styles) ? catalog.styles : [];
-// The page's own looks (页面风格). A skin restyles the page around the HUD and nothing else: nothing in the model, the
-// preview or the copied text depends on it.
-const SKINS = skins.map((skin) => skin.id);
-const isSkin = (id) => SKINS.includes(id);
+// The page's own looks (页面风格). A skin restyles the page around the HUD and nothing else.
+const SKIN_BY_ID = new Map(skins.map((skin) => [skin.id, skin]));
+const isSkin = (id) => SKIN_BY_ID.has(id);
+const isDarkSkin = (id) => SKIN_BY_ID.get(id)?.scheme === "dark";
+const darkMedia = matchMedia("(prefers-color-scheme: dark)");
+const systemDefaultSkin = () => (darkMedia.matches ? DEFAULT_DARK_SKIN : DEFAULT_SKIN);
+const lastSkinByScheme = { light: DEFAULT_SKIN, dark: DEFAULT_DARK_SKIN };
+const isLang = (lang) => UI_LANGS.includes(lang);
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -54,13 +58,13 @@ const safeShape = (value, depth = 0) => depth <= PASTE_DEPTH && (Array.isArray(v
   ? value.every((item) => safeShape(item, depth + 1))
   : !isObject(value) || Object.entries(value).every(([key, child]) => !UNSAFE_KEYS.has(key) && safeShape(child, depth + 1)));
 const isHex = (value) => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
-const titleOf = (list, id) => list.find((entry) => entry.id === id)?.title ?? id;
-const blockTitle = (id) => titleOf(catalog.blocks, id);
 const report = (where, error) => window.__errors.push(`${where}: ${error?.message ?? error}`);
 const optionByKey = new Map([...catalog.tags.flatMap((tag) => tag.options), ...catalog.globals, ...catalog.unsorted].map((option) => [option.key, option]));
 const acceptsOf = new Map(catalog.schema.map((entry) => [entry.key, entry.accepts]));
+const schemaDescOf = new Map(catalog.schema.map((entry) => [entry.key, entry.description ?? ""]));
 
 let pasted = readPasted();
+let importStatus = null;
 let base;
 let model;
 try {
@@ -75,22 +79,32 @@ try {
 let view;
 let state = restore();
 let lastLines = [];
+let copyFeedback = null;
 
 /**
- * The config "现在" stands for: what the visitor pasted, else what the page was built with. The model also gets
+ * The config "现在" stands for: what the visitor imported, else what the page was built with. The model also gets
  * the file as written, because claude-hud reads some keys only while others are unset (an old "layout" key, say).
  */
 function rebase() {
   base = pasted ? mergeConfig(structuredClone(pasted)) : boot.base;
   model = createModel({ base, allKeys: boot.allKeys, catalog, check: checkValue, rawConfig: pasted ?? boot.rawConfig, merge: mergeConfig });
 }
-// On the hosted page, before anything is pasted, the base is just the plugin's defaults.
 const onDefaults = () => boot.hosted && !pasted;
-const baseWord = () => (onDefaults() ? "默认" : "现在");
+const lang = () => view.uiLang;
+const t = () => UI[lang()] ?? UI.zh;
+const baseWord = () => (onDefaults() ? t().baseDefault : t().baseCurrent);
+const blockTitle = (id) => {
+  const entry = catalog.blocks.find((block) => block.id === id);
+  return entry ? tBlock(entry, lang()) : id;
+};
+const segmentTitle = (id) => {
+  const entry = catalog.segments.find((segment) => segment.id === id);
+  return entry ? tSegment(entry, lang()) : id;
+};
 
 // ---------- preview ----------
 
-const scenario = () => SCENARIOS.find((entry) => entry.id === view.scenario) ?? SCENARIOS[0];
+const scenario = () => tScenario(SCENARIOS.find((entry) => entry.id === view.scenario) ?? SCENARIOS[0], lang());
 
 function draw() {
   const preview = $("#preview");
@@ -103,99 +117,105 @@ function draw() {
   } catch (error) {
     lastLines = [];
     report("preview", error);
-    preview.innerHTML = `<span class="ln stage-empty">预览出错：${escapeHtml(error?.message ?? error)}</span>`;
+    preview.innerHTML = `<span class="ln stage-empty">${escapeHtml(t().previewError(error?.message ?? error))}</span>`;
     return;
   }
   lastLines = lines;
-  // The tags sit in the folded section further down, so an empty HUD points there as well as to the styles.
-  const empty = `还是空的。${STYLES.length > 0 ? "挑下面的一套样式，或者在" : "在下面"}「自己调整」里点标签，把想看的东西加进来。`;
   preview.innerHTML = lines.length > 0
     ? shown
-    : `<span class="ln stage-empty">${anythingOn() ? "加进来的内容在这个示例状态下都不出现，换一个示例状态看看。" : empty}</span>`;
+    : `<span class="ln stage-empty">${escapeHtml(anythingOn() ? t().emptyPreviewNoMatch : t().emptyPreviewStart)}</span>`;
 }
 const anythingOn = () => catalog.tags.some((tag) => model.isOn(state, tag.id));
 
-// ---------- styles ----------
+// ---------- chrome (static text translated for active language) ----------
 
-// The lines each card drew, by style id; a card the renderer failed on has none.
-const cardLines = new Map();
-
-/** One card per style: the demo's first scenario as claude-hud draws the config in effect with that style applied. */
-function paintStyles() {
-  cardLines.clear();
-  $("#styles-body").innerHTML = STYLES.map((style) => {
-    let picture = "";
-    try {
-      const lines = renderCard(hud, model.raw(model.styled(style)), { demo, now });
-      // A span, because a button may only hold phrasing content; the stylesheet lays it out as the block a <pre> would be.
-      picture = `<span class="term style-term" aria-hidden="true">${lines.map((line) => `<span class="ln">${ansiToHtml(line)}</span>`).join("")}</span>`;
-      cardLines.set(style.id, lines);
-    } catch (error) {
-      // One style the renderer cannot draw must not take the page with it: its card stays, without a picture.
-      report(`style ${style.id}`, error);
-    }
-    return `<button type="button" class="style-card" data-style="${escapeHtml(style.id)}" aria-pressed="false"><span class="style-head"><span class="style-name">${escapeHtml(style.name)}</span><span class="style-now" aria-hidden="true">正在用</span></span><span class="style-blurb">${escapeHtml(style.blurb)}</span>${picture}</button>`;
-  }).join("");
+function renderAboutHtml() {
+  const info = boot.upstream;
+  const commitHtml = info.commit ? `<a href="${escapeHtml(boot.upstreamRepo)}/commit/${escapeHtml(info.commit)}">${escapeHtml(info.commit.slice(0, 7))}</a>` : "";
+  const day = info.date ? new Date(info.date).toISOString().slice(0, 10) : "";
+  const builtAt = boot.builtAt.slice(0, 16).replace("T", " ");
+  return t().aboutHtml({ version: escapeHtml(boot.version), commitHtml, day: escapeHtml(day), builtAt: escapeHtml(builtAt), repo: escapeHtml(boot.upstreamRepo) });
 }
 
-/** Presses the card of the style the HUD shows now, if it shows one. */
-function markStyle() {
-  if (STYLES.length === 0) return;
-  let current = null;
-  try {
-    current = model.styleOf(state);
-  } catch (error) {
-    // Not knowing which style is on only leaves every card unpressed; the rest of the page must still update.
-    report("styleOf", error);
+function paintChrome() {
+  const ui = t();
+  const uiLang = lang();
+  document.documentElement.lang = ui.htmlLang;
+  document.title = ui.pageTitle;
+  $("#page-heading").textContent = ui.heading;
+  $("#skin-label").textContent = ui.skinLabel;
+  $("#ui-lang").setAttribute("aria-label", ui.langLabel);
+  for (const button of $$("#ui-lang [data-lang]")) button.setAttribute("aria-pressed", String(button.dataset.lang === uiLang));
+  for (const option of $$("#skin option")) {
+    const skin = SKIN_BY_ID.get(option.value);
+    if (skin) option.textContent = tSkin(skin, uiLang);
   }
-  for (const card of $$("#styles-body [data-style]")) card.setAttribute("aria-pressed", String(card.dataset.style === current));
-}
-
-/** What clicking a card does: the config in effect with that style applied, nothing selected. */
-function applyStyle(id) {
-  state = model.styled(id);
-  view.selected = null;
-  view.picked = true;
-  paint();
-}
-
-/**
- * Whether the copied text states every key the styles change, kept ones included: when the HUD is a style, or
- * began as one the visitor picked. Someone trying a second style has the first one's values in their config,
- * and setting a key is the only way to take one back.
- */
-function fromStyle() {
-  if (STYLES.length === 0) return false;
-  if (view.picked) return true;
-  try {
-    return model.styleOf(state) !== null;
-  } catch {
-    // markStyle reports the error; without an answer the copy is the plain list of changes.
-    return false;
+  paintModeButton();
+  $("#page-lede").textContent = ui.lede(boot.version);
+  $("#stage").setAttribute("aria-label", ui.stageAria);
+  $("#scenario-label").textContent = ui.scenarioLabel;
+  $("#scenarios").innerHTML = SCENARIOS.map((entry) =>
+    `<button type="button" data-scenario="${escapeHtml(entry.id)}">${escapeHtml(tScenario(entry, uiLang).title)}</button>`
+  ).join("");
+  $("#width-label").textContent = ui.widthLabel;
+  for (const option of $$("#width option")) {
+    const w = Number(option.value);
+    option.textContent = ui.widthCols(w, w === boot.columns);
   }
-}
-
-/** The settings the copy states although they are unchanged, as changes() lists the changed ones. */
-function keeps(list = changes()) {
-  if (!fromStyle()) return [];
-  const changed = new Set(list.map((entry) => entry.key));
-  return model.diff(state, model.stylePins()).filter(([key]) => !changed.has(key)).map(([key, value]) => ({ key, value, problem: checkValue(key, value) }));
+  $("#theme-label").textContent = ui.themeLabel;
+  for (const button of $$("#term-theme [data-theme]")) {
+    button.textContent = button.dataset.theme === "dark" ? ui.themeDark : ui.themeLight;
+  }
+  $("#start-current").textContent = ui.btnStartCurrent(Boolean(pasted), boot.hosted);
+  $("#start-empty").textContent = ui.btnStartEmpty;
+  $("#import-open").textContent = ui.btnImportOpen;
+  const hostedNote = $("#hosted-note");
+  if (hostedNote) {
+    hostedNote.textContent = ui.hostedNote;
+    hostedNote.hidden = Boolean(pasted);
+  }
+  $("#import").setAttribute("aria-label", ui.importAria);
+  $("#import-title").textContent = ui.importTitle;
+  $("#import-hint").textContent = ui.importHint;
+  $("#import-pick").textContent = ui.importPickFile;
+  $("#import-drop-hint").textContent = ui.importDropHint;
+  $("#import-apply").textContent = ui.importApply;
+  $("#import-clear").textContent = ui.importClear(boot.hosted);
+  $("#import-clear").hidden = !pasted;
+  $("#palette-title").textContent = ui.paletteTitle;
+  $("#palette-hint").textContent = ui.paletteHint;
+  $("#board-title").textContent = ui.boardTitle;
+  $("#board-hint").textContent = ui.boardHint;
+  $("#detail").setAttribute("aria-label", ui.detailAria);
+  $("#detail-title").textContent = ui.detailTitle;
+  $("#whole-title").textContent = ui.wholeTitle;
+  $("#whole-hint").textContent = ui.wholeHint;
+  $("#about").innerHTML = renderAboutHtml();
+  $("#tray").setAttribute("aria-label", ui.trayAria);
+  $("#tab-json").textContent = ui.tabJson;
+  $("#tab-diff").textContent = ui.tabDiff;
+  $("#json-path-hint").textContent = ui.jsonPathHint;
+  $("#notes-label").textContent = ui.notesLabel;
+  $("#download-json").textContent = ui.btnDownloadJson;
+  renderImportStatus();
 }
 
 // ---------- palette ----------
 
-function tagHtml(tag) {
+function tagHtml(rawTag) {
+  const tag = tTag(rawTag, lang());
   const on = model.isOn(state, tag.id);
   const id = escapeHtml(tag.id);
-  return `<span class="tag${on ? " on" : ""}${view.selected === tag.id ? " sel" : ""}${tag.auto ? " auto" : ""}"><button type="button" class="tag-main" data-tag="${id}" aria-pressed="${on}" title="${escapeHtml(tag.desc ?? "")}">${escapeHtml(tag.title)}</button>${on ? `<button type="button" class="tag-x" data-remove="${id}" aria-label="拿掉${escapeHtml(tag.title)}">×</button>` : ""}</span>`;
+  return `<span class="tag${on ? " on" : ""}${view.selected === tag.id ? " sel" : ""}${tag.auto ? " auto" : ""}"><button type="button" class="tag-main" data-tag="${id}" aria-pressed="${on}" title="${escapeHtml(tag.desc ?? "")}">${escapeHtml(tag.title)}</button>${on ? `<button type="button" class="tag-x" data-remove="${id}" aria-label="${escapeHtml(t().removeTagAria(tag.title))}">×</button>` : ""}</span>`;
 }
 
 function paintPalette() {
+  const uiLang = lang();
   $("#palette-body").innerHTML = catalog.groups.map((group) => {
     const tags = catalog.tags.filter((tag) => tag.group === group.id);
     return tags.length === 0 ? "" : `
 <div class="tag-group">
-<h3>${escapeHtml(group.title)}</h3>
+<h3>${escapeHtml(tGroup(group, uiLang))}</h3>
 <div class="tags">${tags.map(tagHtml).join("")}</div>
 </div>`;
   }).join("");
@@ -204,59 +224,67 @@ function paintPalette() {
 // ---------- board ----------
 
 const tagsIn = (predicate) => catalog.tags.filter((tag) => model.isOn(state, tag.id) && predicate(model.place(state, tag), tag));
-const tagButton = (tag) => `<span role="button" tabindex="0" class="chip${view.selected === tag.id ? " sel" : ""}" data-tag="${escapeHtml(tag.id)}" aria-pressed="${view.selected === tag.id}">${escapeHtml(tag.title)}</span>`;
+const tagButton = (rawTag) => {
+  const tag = tTag(rawTag, lang());
+  return `<span role="button" tabindex="0" class="chip${view.selected === tag.id ? " sel" : ""}" data-tag="${escapeHtml(tag.id)}" aria-pressed="${view.selected === tag.id}">${escapeHtml(tag.title)}</span>`;
+};
 // A fixed piece (the custom text) is not dragged: its own position option puts it at the start or the end.
 const fixedAtStart = (tag) => tag.options.some((option) => option.key === FIXED_AT_START.key) && holds(FIXED_AT_START, (key) => model.get(state, key));
 
 function projectBlockHtml() {
+  const ui = t();
+  const uiLang = lang();
   const fixed = tagsIn((spot) => spot.fixed);
-  const fixedChip = (tag) => `<span class="piece fixed" title="${escapeHtml(`${tag.title}只能放在开头或结尾，在它的细节里选`)}">${tagButton(tag)}</span>`;
+  const fixedChip = (rawTag) => {
+    const tag = tTag(rawTag, uiLang);
+    return `<span class="piece fixed" title="${escapeHtml(ui.fixedPieceTitle(tag.title))}">${tagButton(rawTag)}</span>`;
+  };
   const pieces = model.activeSegments(state).map((segmentId) => {
     const members = tagsIn((spot) => spot.segment === segmentId);
-    return `<span class="piece" draggable="true" data-seg="${escapeHtml(segmentId)}" aria-label="${escapeHtml(titleOf(catalog.segments, segmentId))}，可以拖动"><span class="grip" aria-hidden="true">⋮⋮</span>${members.map(tagButton).join("")}</span>`;
+    return `<span class="piece" draggable="true" data-seg="${escapeHtml(segmentId)}" aria-label="${escapeHtml(ui.boardDraggableAria(segmentTitle(segmentId)))}"><span class="grip" aria-hidden="true">⋮⋮</span>${members.map(tagButton).join("")}</span>`;
   }).join("");
   return `${fixed.filter(fixedAtStart).map(fixedChip).join("")}${pieces}${fixed.filter((tag) => !fixedAtStart(tag)).map(fixedChip).join("")}`;
 }
 
 function blockHtml(blockId) {
+  const ui = t();
   if (blockId === FIRST_LINE) {
-    return `<div class="block block-line1" draggable="true" data-block="${escapeHtml(FIRST_LINE)}" aria-label="第一行，可以整行拖动"><span class="grip" aria-hidden="true">⋮⋮</span><span class="pieces">${projectBlockHtml()}</span></div>`;
+    return `<div class="block block-line1" draggable="true" data-block="${escapeHtml(FIRST_LINE)}" aria-label="${escapeHtml(ui.boardLine1DragAria)}"><span class="grip" aria-hidden="true">⋮⋮</span><span class="pieces">${projectBlockHtml()}</span></div>`;
   }
   const members = tagsIn((spot) => spot.block === blockId);
-  const right = state.rightAlign.includes(blockId) ? '<span class="pin" title="从这里开始贴右">贴右</span>' : "";
-  return `<div class="block" draggable="true" data-block="${escapeHtml(blockId)}" aria-label="${escapeHtml(blockTitle(blockId))}，可以拖动"><span class="grip" aria-hidden="true">⋮⋮</span>${members.map(tagButton).join("")}${right}</div>`;
+  const right = state.rightAlign.includes(blockId)
+    ? `<span class="pin" title="${escapeHtml(ui.rightAlignTitle)}">${escapeHtml(ui.rightAlignBadge)}</span>`
+    : "";
+  return `<div class="block" draggable="true" data-block="${escapeHtml(blockId)}" aria-label="${escapeHtml(ui.boardDraggableAria(blockTitle(blockId)))}"><span class="grip" aria-hidden="true">⋮⋮</span>${members.map(tagButton).join("")}${right}</div>`;
 }
-
-const COUNT_WORDS = ["", "一", "两", "三", "四", "五", "六", "七", "八", "九", "十"];
-const countWord = (n) => COUNT_WORDS[n] ?? String(n);
-// "甲、乙和丙"; `gap` spaces out the last 和 when the words are not Chinese.
-const listWords = (words, gap = "") => (words.length <= 1 ? words.join("") : `${words.slice(0, -1).join("、")}${gap}和${gap}${words.at(-1)}`);
 
 function paintBoard() {
   const board = $("#board-body");
+  const ui = t();
+  const uiLang = lang();
   if (!model.expanded(state)) {
     const pieces = projectBlockHtml();
-    board.innerHTML = `<p class="hint">单行布局下，各部分的位置由插件决定，只有第一行里这几段的先后可以拖。</p>
-<div class="rows"><div class="row"><span class="row-n">第一行</span><div class="row-cells"><div class="block block-line1"><span class="pieces">${pieces || '<span class="none">还没有内容</span>'}</span></div></div></div></div>`;
+    board.innerHTML = `<p class="hint">${escapeHtml(ui.compactBoardHint)}</p>
+<div class="rows"><div class="row"><span class="row-n">${escapeHtml(ui.boardRow1)}</span><div class="row-cells"><div class="block block-line1"><span class="pieces">${pieces || `<span class="none">${escapeHtml(ui.boardEmptyLine1)}</span>`}</span></div></div></div></div>`;
     return;
   }
   const rows = model.visibleRows(state);
   const tail = model.tail(state);
   if (rows.length === 0 && tail.length === 0) {
-    board.innerHTML = '<p class="none">加了标签以后，这里会出现它们的位置，可以拖着调整。</p>';
+    board.innerHTML = `<p class="none">${escapeHtml(ui.boardEmpty)}</p>`;
     return;
   }
   const gap = (attr) => `<div class="gap" ${attr} aria-hidden="true"></div>`;
   const rowsHtml = rows.map((row, index) => `${gap(`data-gap-before="${escapeHtml(row[0])}"`)}
-<div class="row" data-row-last="${escapeHtml(row.at(-1))}"><span class="row-n">第 ${index + 1} 行</span><div class="row-cells">${row.map(blockHtml).join("")}</div></div>`).join("");
+<div class="row" data-row-last="${escapeHtml(row.at(-1))}"><span class="row-n">${escapeHtml(ui.boardRowN(index + 1))}</span><div class="row-cells">${row.map(blockHtml).join("")}</div></div>`).join("");
   const fileListTag = catalog.owner[FILE_LIST_KEY]?.tag;
   const filesRow = fileListTag !== undefined && model.isOn(state, fileListTag) && model.get(state, FILE_LIST_KEY) === true
-    ? '<div class="row row-fixed"><span class="row-n">固定</span><div class="row-cells"><span class="fixed-note">Git 改动的文件列表，总在各行之后</span></div></div>'
+    ? `<div class="row row-fixed"><span class="row-n">${escapeHtml(ui.boardFixed)}</span><div class="row-cells"><span class="fixed-note">${escapeHtml(ui.boardFilesNote)}</span></div></div>`
     : "";
   const tailNote = tail.length > 0
-    ? `这${countWord(tail.length)}项默认排在最后；拖到上面的行里可以换位置`
-    : `${listWords(TAIL.map(blockTitle))}可以拖回这里`;
-  const tailRow = `<div class="row row-tail" data-tail="1"><span class="row-n">最后</span><div class="row-cells">${tail.map(blockHtml).join("")}<span class="fixed-note">${escapeHtml(tailNote)}</span></div></div>`;
+    ? ui.boardTailNoteHas(tail.length)
+    : ui.boardTailNoteEmpty(listWords(TAIL.map(blockTitle), uiLang));
+  const tailRow = `<div class="row row-tail" data-tail="1"><span class="row-n">${escapeHtml(ui.boardTail)}</span><div class="row-cells">${tail.map(blockHtml).join("")}<span class="fixed-note">${escapeHtml(tailNote)}</span></div></div>`;
   const showTail = tail.length > 0 || TAIL.some((id) => model.activeBlocks(state).has(id));
   board.innerHTML = `<div class="rows">${rowsHtml}${rows.length > 0 ? gap('data-gap-end="1"') : ""}${filesRow}${showTail ? tailRow : ""}</div>`;
 }
@@ -273,35 +301,42 @@ function cssColor(value) {
 }
 const fieldId = (key) => `opt-${key.replace(/[^a-zA-Z0-9]/g, "-")}`;
 const attr = (value) => escapeHtml(value ?? "");
-const nowMark = (choice, current) => (current !== undefined && same(choice, current) ? `<i class="now">${baseWord()}</i>` : "");
+const nowMark = (choice, current) => (current !== undefined && same(choice, current) ? `<i class="now">${escapeHtml(baseWord())}</i>` : "");
 // Wording the overlay doesn't give falls back to the key and to claude-hud's own English description.
 const titleHtml = (entry) => (entry.title === entry.key ? `<code class="key">${escapeHtml(entry.key)}</code>` : escapeHtml(entry.title));
 const english = (entry) => (entry.source ? entry.source === "upstream" : entry.title === entry.key);
-const descLang = (entry) => (english(entry) ? ' lang="en"' : "");
+const descLang = (entry) => (lang() === "zh" && english(entry) ? ' lang="en"' : "");
 const problemSlot = '<p class="problem" hidden></p>';
 
 function swatchesHtml(key, label) {
+  const ui = t();
+  const uiLang = lang();
   const value = model.get(state, key);
   const current = getPath(base, key);
-  const choices = [...catalog.namedColors, ...catalog.numberedColors].filter(([choice]) => checkValue(key, choice) === null);
+  const choices = [...catalog.namedColors, ...catalog.numberedColors]
+    .filter(([choice]) => checkValue(key, choice) === null)
+    .map(([choice, name]) => [choice, tColorName(choice, name, uiLang)]);
   // A value from the config that no swatch shows still gets one, so "现在" and the selection stay visible.
   for (const extra of [current, value]) {
     if (extra !== undefined && !isHex(extra) && !choices.some(([choice]) => same(choice, extra))) choices.push([extra, String(extra)]);
   }
   const custom = isHex(value);
   return `<div class="swatches">${choices.map(([choice, name]) =>
-    `<button type="button" class="sw" data-key="${attr(key)}" data-value="${attr(JSON.stringify(choice))}" aria-pressed="${same(choice, value)}" title="${attr(String(choice))}"><i style="background:${attr(cssColor(choice))};opacity:${choice === "dim" ? 0.55 : 1}"></i>${escapeHtml(name)}${nowMark(choice, current)}</button>`).join("")}<label class="sw sw-hex${custom ? " on" : ""}">自选${isHex(current) ? `<i class="now">${baseWord()}</i>` : ""}<input type="color" data-key="${attr(key)}" data-kind="color" value="${attr((custom ? value : isHex(current) ? current : "#7aa2f7").toLowerCase())}" aria-label="${attr(label)}自选颜色"></label></div>`;
+    `<button type="button" class="sw" data-key="${attr(key)}" data-value="${attr(JSON.stringify(choice))}" aria-pressed="${same(choice, value)}" title="${attr(String(choice))}"><i style="background:${attr(cssColor(choice))};opacity:${choice === "dim" ? 0.55 : 1}"></i>${escapeHtml(name)}${nowMark(choice, current)}</button>`).join("")}<label class="sw sw-hex${custom ? " on" : ""}">${escapeHtml(ui.colorCustom)}${isHex(current) ? `<i class="now">${escapeHtml(baseWord())}</i>` : ""}<input type="color" data-key="${attr(key)}" data-kind="color" value="${attr((custom ? value : isHex(current) ? current : "#7aa2f7").toLowerCase())}" aria-label="${attr(ui.colorCustomAria(label))}"></label></div>`;
 }
 
 function charsHtml(key, label, presets) {
+  const ui = t();
   const value = model.get(state, key);
   const current = getPath(base, key);
   const choices = [...new Set([current, ...presets, value])].filter((char) => typeof char === "string" && checkValue(key, char) === null);
   return `<div class="swatches">${choices.map((char) =>
-    `<button type="button" class="sw sw-char" data-key="${attr(key)}" data-value="${attr(JSON.stringify(char))}" aria-pressed="${same(char, value)}">${escapeHtml(char.repeat(4))}${nowMark(char, current)}</button>`).join("")}<label class="sw sw-own">自选<input type="text" data-key="${attr(key)}" data-kind="char" size="2" autocomplete="off" aria-label="${attr(label)}自选字符"></label></div>`;
+    `<button type="button" class="sw sw-char" data-key="${attr(key)}" data-value="${attr(JSON.stringify(char))}" aria-pressed="${same(char, value)}">${escapeHtml(char.repeat(4))}${nowMark(char, current)}</button>`).join("")}<label class="sw sw-own">${escapeHtml(ui.colorCustom)}<input type="text" data-key="${attr(key)}" data-kind="char" size="2" autocomplete="off" aria-label="${attr(ui.charCustomAria(label))}"></label></div>`;
 }
 
-function controlHtml(option) {
+function controlHtml(rawOption) {
+  const ui = t();
+  const option = tOption(rawOption, lang(), schemaDescOf.get(rawOption.key));
   const key = option.key;
   const value = model.get(state, key);
   const current = key.startsWith("@") ? undefined : getPath(base, key);
@@ -323,7 +358,7 @@ function controlHtml(option) {
     control = `<span class="field">${numberField(value)}${unit}</span>`;
   } else if (option.type === "optionalNumber") {
     const enabled = value !== null && value !== undefined;
-    control = `<span class="field"><label class="check"><input type="checkbox" data-key="${attr(key)}" data-kind="optional-toggle" data-fallback="${attr(option.fallback)}" ${enabled ? "checked" : ""}>启用</label>${enabled ? `${numberField(value)}${unit}` : ""}</span>`;
+    control = `<span class="field"><label class="check"><input type="checkbox" data-key="${attr(key)}" data-kind="optional-toggle" data-fallback="${attr(option.fallback)}" ${enabled ? "checked" : ""}>${escapeHtml(ui.optEnable)}</label>${enabled ? `${numberField(value)}${unit}` : ""}</span>`;
   } else if (option.type === "text") {
     control = `<input type="text" id="${id}" data-key="${attr(key)}" data-kind="text"${option.maxLength ? ` maxlength="${attr(option.maxLength)}"` : ""} value="${attr(value)}" placeholder="${attr(option.placeholder)}">`;
   } else if (option.type === "list") {
@@ -336,13 +371,14 @@ function controlHtml(option) {
     control = charsHtml(key, option.title, option.choices ?? []);
   } else if (option.type === "path") {
     field = false;
-    control = `<p class="path-note">这一项是文件路径，<code>hud set</code> 不接受，要直接改 config.json。${value ? `${baseWord()}：<code>${escapeHtml(value)}</code>` : ""}</p>`;
+    const valHtml = value ? `<code>${escapeHtml(value)}</code>` : "";
+    control = `<p class="path-note">${ui.pathNote(escapeHtml(baseWord()), valHtml)}</p>`;
   } else {
     // Anything the catalog has no control for is edited as raw JSON and checked the way claude-hud checks it.
     const text = value === undefined ? "" : JSON.stringify(value);
-    control = `<textarea id="${id}" data-key="${attr(key)}" data-kind="json" rows="${Math.min(4, Math.max(1, Math.ceil(text.length / 56)))}" spellcheck="false" autocomplete="off">${escapeHtml(text)}</textarea><span class="json-hint">JSON，要符合：<code lang="en">${escapeHtml(acceptsOf.get(key) ?? "")}</code></span>`;
+    control = `<textarea id="${id}" data-key="${attr(key)}" data-kind="json" rows="${Math.min(4, Math.max(1, Math.ceil(text.length / 56)))}" spellcheck="false" autocomplete="off">${escapeHtml(text)}</textarea><span class="json-hint">${ui.jsonHint(escapeHtml(acceptsOf.get(key) ?? ""))}</span>`;
   }
-  const desc = option.desc ? `<p class="option-desc"${descLang(option)}>${escapeHtml(option.desc)}</p>` : "";
+  const desc = option.desc ? `<p class="option-desc"${descLang(rawOption)}>${escapeHtml(option.desc)}</p>` : "";
   return `<div class="option"><label class="option-title"${field ? ` for="${id}"` : ""}>${titleHtml(option)}</label>${control}${problemSlot}${desc}</div>`;
 }
 const visibleOptions = (options) => options.filter((option) => !option.when || holds(option.when, (key) => model.get(state, key)));
@@ -350,63 +386,74 @@ const visibleOptions = (options) => options.filter((option) => !option.when || h
 // ---------- detail panel ----------
 
 function positionHtml(tag) {
+  const ui = t();
   const spot = model.place(state, tag);
   if (spot.fixed) return "";
   if (spot.segment) {
     const order = model.activeSegments(state);
     const at = order.indexOf(spot.segment);
     if (order.length < 2) return "";
-    return `<div class="option"><span class="option-title">在第一行里的位置</span><div class="choices">
-<button type="button" class="choice" data-move-seg="left" ${at === 0 ? "disabled" : ""}>往前挪</button>
-<button type="button" class="choice" data-move-seg="right" ${at === order.length - 1 ? "disabled" : ""}>往后挪</button></div>
-<p class="option-desc">也可以在「排版」里直接拖。</p></div>`;
+    return `<div class="option"><span class="option-title">${escapeHtml(ui.posLine1Title)}</span><div class="choices">
+<button type="button" class="choice" data-move-seg="left" ${at === 0 ? "disabled" : ""}>${escapeHtml(ui.posMoveLeft)}</button>
+<button type="button" class="choice" data-move-seg="right" ${at === order.length - 1 ? "disabled" : ""}>${escapeHtml(ui.posMoveRight)}</button></div>
+<p class="option-desc">${escapeHtml(ui.posDragHint)}</p></div>`;
   }
   if (!model.expanded(state)) return "";
   const rows = model.visibleRows(state);
   const rowIndex = rows.findIndex((row) => row.includes(spot.block));
-  if (rowIndex < 0) return `<div class="option"><span class="option-title">位置</span><p class="option-desc">现在排在最后。在「排版」里把它拖到某一行，就可以换位置。</p></div>`;
+  if (rowIndex < 0) return `<div class="option"><span class="option-title">${escapeHtml(ui.posTitle)}</span><p class="option-desc">${escapeHtml(ui.posTailDesc)}</p></div>`;
   const row = rows[rowIndex];
   const alone = row.length === 1;
   const canPin = row.indexOf(spot.block) > 0;
-  return `<div class="option"><span class="option-title">位置</span><div class="choices">
-<button type="button" class="choice" data-move-block="up" ${rowIndex === 0 && alone ? "disabled" : ""}>上移</button>
-<button type="button" class="choice" data-move-block="down" ${rowIndex === rows.length - 1 && alone ? "disabled" : ""}>下移</button>
-<button type="button" class="choice" data-move-block="join" ${rowIndex === 0 ? "disabled" : ""}>并到上一行</button>
-<button type="button" class="choice" data-move-block="split" ${alone ? "disabled" : ""}>单独一行</button>
-${canPin ? `<button type="button" class="choice" data-move-block="pin" aria-pressed="${state.rightAlign.includes(spot.block)}">从这里贴右</button>` : ""}</div>
-<p class="option-desc">也可以在「排版」里直接拖。并到同一行的内容，宽度不够时会自动拆回多行。</p></div>`;
+  return `<div class="option"><span class="option-title">${escapeHtml(ui.posTitle)}</span><div class="choices">
+<button type="button" class="choice" data-move-block="up" ${rowIndex === 0 && alone ? "disabled" : ""}>${escapeHtml(ui.posUp)}</button>
+<button type="button" class="choice" data-move-block="down" ${rowIndex === rows.length - 1 && alone ? "disabled" : ""}>${escapeHtml(ui.posDown)}</button>
+<button type="button" class="choice" data-move-block="join" ${rowIndex === 0 ? "disabled" : ""}>${escapeHtml(ui.posJoin)}</button>
+<button type="button" class="choice" data-move-block="split" ${alone ? "disabled" : ""}>${escapeHtml(ui.posSplit)}</button>
+${canPin ? `<button type="button" class="choice" data-move-block="pin" aria-pressed="${state.rightAlign.includes(spot.block)}">${escapeHtml(ui.posPinRight)}</button>` : ""}</div>
+<p class="option-desc">${escapeHtml(ui.posBlockHint)}</p></div>`;
 }
 
 function paintDetail() {
+  const ui = t();
   const panel = $("#detail-body");
-  const tag = view.selected ? model.tagById.get(view.selected) : null;
-  if (!tag || !model.isOn(state, tag.id)) {
-    panel.innerHTML = '<p class="none">点一个已经加进来的标签，这里会列出它的各种写法。</p>';
+  const rawTag = view.selected ? model.tagById.get(view.selected) : null;
+  if (!rawTag || !model.isOn(state, rawTag.id)) {
+    panel.innerHTML = `<p class="none">${escapeHtml(ui.detailEmpty)}</p>`;
     return;
   }
-  panel.innerHTML = `<div class="detail-head"><h3>${escapeHtml(tag.title)}</h3><button type="button" class="link" data-remove="${escapeHtml(tag.id)}">从 HUD 拿掉</button></div>
-${tag.desc ? `<p class="detail-desc"${tag.auto ? ' lang="en"' : ""}>${escapeHtml(tag.desc)}</p>` : ""}
+  const tag = tTag(rawTag, lang());
+  panel.innerHTML = `<div class="detail-head"><h3>${escapeHtml(tag.title)}</h3><button type="button" class="link" data-remove="${escapeHtml(tag.id)}">${escapeHtml(ui.detailRemove)}</button></div>
+${tag.desc ? `<p class="detail-desc"${lang() === "zh" && tag.auto ? ' lang="en"' : ""}>${escapeHtml(tag.desc)}</p>` : ""}
 ${visibleOptions(tag.options).map(controlHtml).join("")}
-${positionHtml(tag)}`;
+${positionHtml(rawTag)}`;
 }
 
 // ---------- whole-HUD settings ----------
 
 function paintWhole() {
+  const ui = t();
+  const uiLang = lang();
   const globals = visibleOptions(catalog.globals).map(controlHtml).join("");
-  const roles = catalog.colorRoles.map((role) => `<div class="role"><div class="role-name">${titleHtml(role)}${role.desc ? `<span${descLang(role)}>${escapeHtml(role.desc)}</span>` : ""}</div>
-${swatchesHtml(role.key, role.title)}</div>`).join("");
-  const bars = catalog.barChars.map((bar) => `<div class="role"><div class="role-name">${titleHtml(bar)}</div>
-${charsHtml(bar.key, bar.title, bar.choices ?? [])}${problemSlot}</div>`).join("");
-  const colours = roles || bars ? `<h3 class="sub">颜色</h3>
-<p class="hint">色块是常见终端配色的近似值，实际颜色由你的终端主题决定；「自选」选出的颜色是准确的。</p>
+  const roles = catalog.colorRoles.map((rawRole) => {
+    const role = tColorRole(rawRole, uiLang, schemaDescOf.get(rawRole.key));
+    return `<div class="role"><div class="role-name">${titleHtml(role)}${role.desc ? `<span${descLang(rawRole)}>${escapeHtml(role.desc)}</span>` : ""}</div>
+${swatchesHtml(role.key, role.title)}</div>`;
+  }).join("");
+  const bars = catalog.barChars.map((rawBar) => {
+    const bar = tBarChar(rawBar, uiLang);
+    return `<div class="role"><div class="role-name">${titleHtml(bar)}</div>
+${charsHtml(bar.key, bar.title, bar.choices ?? [])}${problemSlot}</div>`;
+  }).join("");
+  const colours = roles || bars ? `<h3 class="sub">${escapeHtml(ui.colorsTitle)}</h3>
+<p class="hint">${escapeHtml(ui.colorsHint)}</p>
 ${roles}${bars}` : "";
-  const unsorted = catalog.unsorted.length > 0 ? `<h3 class="sub">未归类</h3>
-<p class="hint">claude-hud 里有这些设置，但这个页面还没把它们归到哪个标签下，所以名字和说明是插件自己的英文原文。</p>
+  const unsorted = catalog.unsorted.length > 0 ? `<h3 class="sub">${escapeHtml(ui.unsortedTitle)}</h3>
+<p class="hint">${escapeHtml(ui.unsortedHint)}</p>
 <div class="unsorted" id="unsorted-body">${visibleOptions(catalog.unsorted).map(controlHtml).join("")}</div>` : "";
   const files = catalog.fileKeys.map((key) => `<code>${escapeHtml(key)}</code>`);
   const filesHint = files.length > 0
-    ? `<p class="hint files">还有${countWord(files.length)}项只能手改配置文件，不在这里：${listWords(files, " ")}。${files.length > 1 ? "它们" : "它"}是文件路径，<code>hud set</code> 不接受。</p>`
+    ? `<p class="hint files">${ui.filesHint(files.length, listWords(files, uiLang, " "))}</p>`
     : "";
   $("#whole-body").innerHTML = `${globals}
 ${colours}
@@ -421,118 +468,159 @@ function changes() {
 }
 const lineOf = (entry) => `${entry.key}=${JSON.stringify(entry.value)}`;
 
-function paintTray() {
-  const list = changes();
-  const kept = keeps(list).filter((entry) => !entry.problem);
-  const built = anythingOn();
-  // The copy step says what the tray says; only the tray's count carries the id.
-  const count = (idAttr) => (built
-    ? `和${onDefaults() ? "默认设置" : "现在"}相比改了<b${idAttr}>${list.length}</b>项`
-    : `HUD 还是空的，先${STYLES.length > 0 ? "挑一套样式，或者" : ""}加几个标签`);
-  $("#tray-label").innerHTML = count(' id="tray-n"');
-  // Nothing to change reads better said outright than as a count of zero: the classic style on the hosted page is this.
-  $("#use-count").innerHTML = built && list.length === 0
-    ? (onDefaults() ? "这一套就是插件默认的样子" : "和你现在的设置一样")
-    : count("");
-  // Both copy buttons copy the same text, so each works exactly when the other does.
-  $("#copy").disabled = !built;
-  $("#copy-main").disabled = !built;
-  const picks = list.length === 0
-    ? `<li class="none">${onDefaults() ? "和插件的默认设置没有差别。" : "和你现在的设置没有差别。"}</li>`
-    : list.map((entry) => `<li><code>${escapeHtml(lineOf(entry))}</code>${entry.problem ? `<span class="bad">${escapeHtml(entry.problem)}</span>` : ""}</li>`).join("");
-  $("#picks").innerHTML = picks + (built && kept.length > 0 ? `<li class="none">复制时还会写明另外${countWord(kept.length)}项样式会动到的设置，值${keptAs()}。</li>` : "");
-  paintUseNote();
+function jsonFromEntries(entries) {
+  const config = {};
+  for (const [key, value] of entries) setPath(config, key, value);
+  return JSON.stringify(config, null, 2);
 }
-// What a kept setting keeps: the plugin's default where the page starts from the defaults, else the visitor's own value.
-const keptAs = () => (onDefaults() ? "保持默认" : "保持现在的");
+
+function exportJson() {
+  return jsonFromEntries(model.minimalEntries(state));
+}
 
 function exportText() {
-  const all = changes();
-  const list = all.filter((entry) => !entry.problem);
-  const kept = anythingOn() ? keeps(all).filter((entry) => !entry.problem) : [];
-  const start = onDefaults() ? "从插件的默认设置出发，" : "";
-  const lines = [`claude-hud 选择（${list.length} 项，${start}照着这些设置，HUD 就是预览里的样子）`, ...list.map(lineOf)];
-  // No "=" in this line: whatever reads the copy tells it from a setting by that.
-  if (kept.length > 0) lines.push(`另外 ${kept.length} 项是各套样式会动到的设置，这里${keptAs()}值；以前用别的样式改过的话，请一并设回来：`, ...kept.map(lineOf));
-  if (view.notes.trim()) lines.push(`备注：${view.notes.trim()}`);
+  const ui = t();
+  const list = changes().filter((entry) => !entry.problem);
+  const lines = [ui.exportDiffHeader(list.length, onDefaults()), ...list.map(lineOf)];
+  if (view.notes.trim()) lines.push(ui.exportNotes(view.notes.trim()));
   return lines.join("\n");
 }
 
-/** What the copied lines are changes against, which decides whether pasting them gives the HUD in the preview. */
-let useNote = "";
-function paintUseNote() {
-  const more = fromStyle() && anythingOn() ? "各套样式会动到的设置也一并写明，以前用过别的样式也不会留下痕迹。" : "";
-  const note = onDefaults()
-    ? `复制的是和插件默认设置相比改了的几项。${more}别的设置要是你以前自己改过，先在下面「自己调整」里<button type="button" class="link" id="use-import">贴入你的 config.json</button>，结果才会和预览一样。`
-    : `复制的是和${pasted ? "你贴入的设置" : "你现在的设置"}相比改了的几项，${more ? "没提到的设置保持原样。" + more : "没提到的设置保持原样。"}`;
-  // Drawn again only when it reads differently, so the button in it keeps the focus through other repaints.
-  if (note === useNote) return;
-  useNote = note;
-  $("#use-note").innerHTML = note;
+function paintTray() {
+  const ui = t();
+  const list = changes();
+  const minEntries = model.minimalEntries(state);
+  const built = anythingOn();
+  const tab = view.trayTab === "diff" ? "diff" : "json";
+
+  $("#tab-json").setAttribute("aria-selected", String(tab === "json"));
+  $("#tab-diff").setAttribute("aria-selected", String(tab === "diff"));
+  $("#tray-view-json").hidden = tab !== "json";
+  $("#tray-view-diff").hidden = tab !== "diff";
+
+  $("#json-out").textContent = jsonFromEntries(minEntries);
+
+  const picks = list.length === 0
+    ? `<li class="none">${escapeHtml(ui.diffEmpty(onDefaults()))}</li>`
+    : list.map((entry) => `<li><code>${escapeHtml(lineOf(entry))}</code>${entry.problem ? `<span class="bad">${escapeHtml(entry.problem)}</span>` : ""}</li>`).join("");
+  $("#picks").innerHTML = picks;
+
+  $("#tray-label").innerHTML = !built
+    ? escapeHtml(ui.trayEmpty)
+    : tab === "json"
+      ? ui.trayJsonLabel(minEntries.length)
+      : ui.trayDiffLabel(list.length, onDefaults());
+
+  $("#copy").disabled = !built;
+  $("#download-json").disabled = !built;
+  if (!copyFeedback) {
+    $("#copy").textContent = tab === "json" ? ui.btnCopyJson : ui.btnCopyDiff;
+  }
 }
 
-// ---------- pasting a config.json ----------
+// ---------- importing a config.json ----------
 
 function readPasted() {
   try {
     const saved = JSON.parse(localStorage.getItem(PASTED) || "null");
-    return isObject(saved) && safeShape(saved) ? saved : null;
+    if (!isObject(saved) || !safeShape(saved)) return null;
+    const checked = sanitizeImport(saved, { allKeys: boot.allKeys, fileKeys: catalog.fileKeys });
+    return checked.ok ? checked.clean : null;
   } catch {
     return null;
   }
 }
 const problemsOf = (raw) => (configProblems ? configProblems(raw) : []);
 
-function paintImportStatus(message, { problems = [], bad = false } = {}) {
-  const status = $("#import-status");
-  status.classList.toggle("bad", bad);
-  status.innerHTML = `<p>${escapeHtml(message)}</p>${problems.length > 0 ? `<ul>${problems.map((problem) => `<li><code lang="en">${escapeHtml(problem)}</code></li>`).join("")}</ul>` : ""}`;
-  $("#import-clear").hidden = !pasted;
-  const note = $("#hosted-note");
-  if (note) note.hidden = Boolean(pasted);
+function importStatusText({ kind, unknownCount = 0, strippedFilePaths = false, problems = [] }) {
+  const ui = t();
+  if (Object.hasOwn(ui.importErr, kind)) {
+    const err = ui.importErr[kind];
+    return ui.importNoChange(typeof err === "function" ? err(unknownCount) : err);
+  }
+  const extra = ui.importExtra(unknownCount, strippedFilePaths);
+  if (kind === "ok") return problems.length > 0 ? ui.importOkProblems(extra) : ui.importOk(extra);
+  if (kind === "restored") return problems.length > 0 ? ui.importRestoredProblems : ui.importRestored;
+  return kind === "cleared" ? ui.importCleared(boot.hosted) : "";
 }
 
-/** Makes a pasted config.json the page's "现在". Returns { ok, problems }; nothing changes unless ok. */
+function renderImportStatus() {
+  const status = $("#import-status");
+  if (!importStatus) {
+    status.classList.remove("bad");
+    status.innerHTML = "";
+    return;
+  }
+  const { problems = [], bad = false } = importStatus;
+  status.classList.toggle("bad", bad);
+  status.innerHTML = `<p>${escapeHtml(importStatusText(importStatus))}</p>${problems.length > 0 ? `<ul>${problems.map((problem) => `<li><code lang="en">${escapeHtml(problem)}</code></li>`).join("")}</ul>` : ""}`;
+}
+
+/** Validates, sanitizes, and applies a config.json as the page's baseline. Nothing changes unless ok. */
 function importConfig(text) {
-  const refuse = (message, problems = []) => {
-    paintImportStatus(`${message}页面没有变。`, { problems, bad: true });
-    return { ok: false, problems: [message, ...problems] };
+  const refuse = (kind, { problems = [], unknownCount = 0 } = {}) => {
+    importStatus = { kind, problems, unknownCount, bad: true };
+    renderImportStatus();
+    return { ok: false, problems: [importStatusText(importStatus), ...problems] };
   };
-  if (String(text).trim() === "") return refuse("先把 config.json 的内容贴进上面的框里。");
-  if (new TextEncoder().encode(text).length > PASTE_LIMIT) return refuse("内容超过 64 KB，claude-hud 也不会读这么大的 config.json。");
+  if (String(text).trim() === "") return refuse("empty");
+  if (new TextEncoder().encode(text).length > PASTE_LIMIT) return refuse("tooLarge");
   let raw;
   try {
     raw = JSON.parse(text);
   } catch (error) {
-    return refuse("这不是有效的 JSON。", [error.message]);
+    return refuse("json", { problems: [error.message] });
   }
-  if (!isObject(raw)) return refuse("要贴的是整个 config.json，也就是一个用 { } 包起来的 JSON 对象。");
-  if (!safeShape(raw)) return refuse("里面嵌套超过 8 层，或者用了 __proto__、prototype、constructor 这样的键名，claude-hud 会整份忽略这样的 config.json。");
+  if (!isObject(raw)) return refuse("notObject");
+  if (!safeShape(raw)) return refuse("unsafe");
+  const checked = sanitizeImport(raw, { allKeys: boot.allKeys, fileKeys: catalog.fileKeys });
+  if (!checked.ok) return refuse("notHud", { unknownCount: checked.unknownCount });
   const previous = pasted;
-  pasted = raw;
+  pasted = checked.clean;
   try {
     rebase();
   } catch (error) {
     pasted = previous;
     rebase();
     report("pasted config", error);
-    return refuse("claude-hud 读不了这份设置。", [error.message]);
+    return refuse("merge", { problems: [error.message] });
   }
   state = model.fromCurrent();
   view.selected = null;
-  view.picked = false;
   try {
-    localStorage.setItem(PASTED, JSON.stringify(raw));
+    localStorage.setItem(PASTED, JSON.stringify(checked.clean));
   } catch {
-    // Without storage the paste lasts until the page is closed.
+    // Without storage the import lasts until the page is closed.
   }
-  $("#import-text").value = text;
-  const problems = problemsOf(raw);
-  paintImportStatus(problems.length > 0
-    ? "换好了。下面这几项 claude-hud 不会原样采用（会忽略或改掉），页面按它实际会用的值来算："
-    : "换好了：页面上的「现在」就是这份设置，改动也从它算起。", { problems });
+  $("#import-text").value = JSON.stringify(checked.clean, null, 2);
+  const problems = problemsOf(checked.clean);
+  importStatus = {
+    kind: "ok",
+    unknownCount: checked.unknownCount,
+    strippedFilePaths: checked.strippedFilePaths,
+    problems,
+    bad: false
+  };
   paint();
-  return { ok: true, problems };
+  return {
+    ok: true,
+    problems,
+    recognizedCount: checked.recognizedCount,
+    unknownCount: checked.unknownCount,
+    strippedFilePaths: checked.strippedFilePaths
+  };
+}
+
+async function importFile(file) {
+  if (!file) return;
+  if (file.size > PASTE_LIMIT) {
+    importStatus = { kind: "tooLarge", bad: true };
+    renderImportStatus();
+    return;
+  }
+  const text = await file.text();
+  $("#import-text").value = text;
+  importConfig(text);
 }
 
 function forgetPasted() {
@@ -548,26 +636,17 @@ function clearImport() {
   rebase();
   state = model.fromCurrent();
   view.selected = null;
-  view.picked = false;
   forgetPasted();
   $("#import-text").value = "";
-  paintImportStatus(boot.hosted ? "已经换回插件默认设置。" : "已经换回原来的设置。");
+  importStatus = { kind: "cleared", bad: false };
   paint();
 }
 
 // ---------- everything together ----------
 
-// The model the cards were last drawn for. They depend on the base alone, and a new base (a config.json pasted or
-// removed) always comes with a new model, so they are drawn again only then.
-let drawnFor = null;
-
-function paint({ detail = true, whole = true } = {}) {
+function paint({ detail = true, whole = true, chrome = true } = {}) {
+  if (chrome) paintChrome();
   draw();
-  if (drawnFor !== model) {
-    drawnFor = model;
-    paintStyles();
-  }
-  markStyle();
   paintPalette();
   paintBoard();
   if (detail) paintDetail();
@@ -578,7 +657,6 @@ function paint({ detail = true, whole = true } = {}) {
   for (const button of $$("#term-theme button")) button.setAttribute("aria-pressed", String(button.dataset.theme === view.theme));
   document.body.dataset.term = view.theme;
   $("#width").value = String(view.width);
-  $("#start-current").textContent = pasted ? "载入我贴入的设置" : boot.hosted ? "从插件默认设置开始" : "载入我现在的设置";
   stageHeight();
   save();
 }
@@ -600,8 +678,7 @@ function save() {
     }
   }
   try {
-    // A HUD nobody touched is not kept: the next visit then starts from the config as it is by then. Kept, it would
-    // hold on to today's defaults after the plugin changes them, and list the difference as the visitor's changes.
+    // A HUD nobody touched is not kept: the next visit then starts from the config as it is by then.
     localStorage.setItem(STORE, JSON.stringify({ state: JSON.stringify(state) === untouched.json ? null : state, view }));
   } catch {
     // Storage can be unavailable for local files; the page still works.
@@ -618,12 +695,9 @@ function restore() {
   }
   view = viewFrom(isObject(saved) ? saved.view : null);
   if (isObject(saved) && isObject(saved.state)) return adopt(saved.state);
-  // A first visit, or a save with no state in it, starts from the HUD as configured now: on the hosted page that is
-  // the plugin's own look, whose style card then shows as the one in use.
   try {
     return model.fromCurrent();
   } catch (error) {
-    // As with adopt: the page stays usable and the error shows.
     report("model.fromCurrent", error);
     return model.empty();
   }
@@ -632,13 +706,23 @@ function adopt(saved) {
   try {
     return model.adopt(saved ?? null);
   } catch (error) {
-    // adopt promises never to throw; if it does, the page stays usable and the error shows.
     report("model.adopt", error);
     return model.empty();
   }
 }
 function viewFrom(saved) {
-  const fresh = { scenario: SCENARIOS[0].id, width: 140, theme: "dark", selected: null, notes: "", tune: false, picked: false, skin: null };
+  const urlLang = searchParams.get("lang");
+  const defaultLang = isLang(urlLang) ? urlLang : detectUiLang();
+  const fresh = {
+    scenario: SCENARIOS[0].id,
+    width: 140,
+    theme: "dark",
+    selected: null,
+    notes: "",
+    skin: null,
+    uiLang: defaultLang,
+    trayTab: "json"
+  };
   if (!isObject(saved)) return fresh;
   const widths = $$("#width option").map((option) => Number(option.value));
   return {
@@ -647,13 +731,9 @@ function viewFrom(saved) {
     theme: saved.theme === "light" ? "light" : "dark",
     selected: typeof saved.selected === "string" && model.tagById.has(saved.selected) ? saved.selected : null,
     notes: typeof saved.notes === "string" ? saved.notes : "",
-    // Saves from before the editor was folded away have no such field, and keep it folded.
-    tune: saved.tune === true,
-    // Whether the HUD began as a style the visitor picked; see fromStyle().
-    picked: saved.picked === true,
-    // The skin the visitor picked from the list, and none until they pick: a visitor who never picked follows the
-    // default, also after the default changes. See showSkin() for the skin in effect.
-    skin: isSkin(saved.skin) ? saved.skin : null
+    skin: isSkin(saved.skin) ? saved.skin : null,
+    uiLang: isLang(urlLang) ? urlLang : (isLang(saved.uiLang) ? saved.uiLang : defaultLang),
+    trayTab: saved.trayTab === "diff" ? "diff" : "json"
   };
 }
 
@@ -661,7 +741,13 @@ function select(tagId) {
   view.selected = tagId;
 }
 function addTag(tagId) {
+  const tag = model.tagById.get(tagId);
+  const wasOn = model.isOn(state, tagId);
   model.addTag(state, tagId);
+  const enDefault = lang() === "en" ? EN.tags[tagId]?.defaultText : undefined;
+  if (!wasOn && enDefault && tag?.textKey && model.get(state, tag.textKey) === tag.defaultText) {
+    trySet(tag.textKey, enDefault);
+  }
   select(tagId);
 }
 function removeTag(tagId) {
@@ -689,7 +775,7 @@ document.addEventListener("click", (event) => {
   const remove = event.target.closest("[data-remove]");
   if (remove) {
     removeTag(remove.dataset.remove);
-    paint();
+    paint({ chrome: false });
     return;
   }
   const tagButton = event.target.closest("[data-tag]");
@@ -697,13 +783,13 @@ document.addEventListener("click", (event) => {
     const id = tagButton.dataset.tag;
     if (model.isOn(state, id)) select(id);
     else addTag(id);
-    paint();
+    paint({ chrome: false });
     return;
   }
   const choice = event.target.closest("[data-key][data-value]");
   if (choice) {
     trySet(choice.dataset.key, JSON.parse(choice.dataset.value));
-    paint();
+    paint({ chrome: false });
     return;
   }
   const moveSeg = event.target.closest("[data-move-seg]");
@@ -713,7 +799,7 @@ document.addEventListener("click", (event) => {
     const at = order.indexOf(segmentId);
     if (moveSeg.dataset.moveSeg === "left" && at > 0) model.moveSegment(state, segmentId, order[at - 1]);
     if (moveSeg.dataset.moveSeg === "right" && at < order.length - 1) model.moveSegment(state, segmentId, order[at + 2] ?? null);
-    paint();
+    paint({ chrome: false });
     return;
   }
   const moveBlock = event.target.closest("[data-move-block]");
@@ -733,7 +819,7 @@ document.addEventListener("click", (event) => {
       if (row.length > 1) model.moveBlock(state, blockId, { rowAfter: row.find((id) => id !== blockId) });
       else if (rowIndex < rows.length - 1) model.moveBlock(state, blockId, { rowAfter: rows[rowIndex + 1][0] });
     }
-    paint();
+    paint({ chrome: false });
   }
 });
 
@@ -761,7 +847,7 @@ function fieldValue(field) {
     try {
       return { value: JSON.parse(field.value) };
     } catch {
-      return { problem: "这不是有效的 JSON。" };
+      return { problem: t().invalidJson };
     }
   }
   if (kind === "char" && field.value === "") return null;
@@ -781,7 +867,6 @@ document.addEventListener("input", (event) => {
   if (!key || !["number", "text", "list", "color", "char", "json"].includes(kind)) return;
   const read = fieldValue(field);
   if (!read) {
-    // An emptied field holds no value, so a refusal of what it held before no longer applies.
     showProblem(field, null);
     return;
   }
@@ -790,8 +875,8 @@ document.addEventListener("input", (event) => {
     return;
   }
   const problem = trySet(key, read.value);
-  showProblem(field, problem && `claude-hud 不接受这个值：${problem}`);
-  if (!problem) paint({ detail: false, whole: kind === "color" });
+  showProblem(field, problem && t().rejectedValue(problem));
+  if (!problem) paint({ detail: false, whole: kind === "color", chrome: false });
 });
 document.addEventListener("change", (event) => {
   const field = event.target;
@@ -799,17 +884,15 @@ document.addEventListener("change", (event) => {
   if (kind === "optional-toggle") {
     const key = field.dataset.key;
     const suggested = field.dataset.fallback ? Number(field.dataset.fallback) : NaN;
-    // Switching on starts from the option's suggested value, or its smallest one if claude-hud refuses that.
     const start = [suggested, optionByKey.get(key)?.min].find((value) => Number.isFinite(value) && checkValue(key, value) === null);
     if (!field.checked) trySet(key, null);
     else if (start !== undefined) trySet(key, start);
-    paint();
+    paint({ chrome: false });
   } else if (["number", "text", "list", "char", "json"].includes(kind)) {
-    // A value claude-hud refuses stays in its field with the reason beside it, instead of being replaced.
-    if (!hasProblem(field)) paint();
+    if (!hasProblem(field)) paint({ chrome: false });
   } else if (field.id === "width") {
     view.width = Number(field.value);
-    paint({ detail: false, whole: false });
+    paint({ detail: false, whole: false, chrome: false });
   }
 });
 
@@ -817,27 +900,26 @@ $("#scenarios").addEventListener("click", (event) => {
   const button = event.target.closest("[data-scenario]");
   if (!button) return;
   view.scenario = button.dataset.scenario;
-  paint({ detail: false, whole: false });
+  paint({ detail: false, whole: false, chrome: false });
 });
 $("#term-theme").addEventListener("click", (event) => {
   const button = event.target.closest("[data-theme]");
   if (!button) return;
   view.theme = button.dataset.theme;
-  paint({ detail: false });
+  paint({ detail: false, chrome: false });
 });
 $("#start-empty").addEventListener("click", () => {
   state = model.empty();
   view.selected = null;
-  view.picked = false;
-  paint();
+  paint({ chrome: false });
 });
 $("#start-current").addEventListener("click", () => {
   state = model.fromCurrent();
   view.selected = null;
-  view.picked = false;
-  paint();
+  paint({ chrome: false });
 });
-/** Shows or hides the box a config.json is pasted into. */
+
+/** Shows or hides the box a config.json is imported into. */
 function showImport(show) {
   $("#import").hidden = !show;
   $("#import-open").setAttribute("aria-expanded", String(show));
@@ -846,74 +928,90 @@ function showImport(show) {
 $("#import-open").addEventListener("click", () => showImport($("#import").hidden));
 $("#import-apply").addEventListener("click", () => importConfig($("#import-text").value));
 $("#import-clear").addEventListener("click", clearImport);
-
-// ---------- events: styles and the folded editor ----------
-
-$("#styles-body").addEventListener("click", (event) => {
-  const card = event.target.closest("[data-style]");
-  if (card) applyStyle(card.dataset.style);
+$("#import-pick").addEventListener("click", () => $("#import-file").click());
+$("#import-file").addEventListener("change", (event) => {
+  const file = event.target.files?.[0];
+  event.target.value = "";
+  if (file) importFile(file);
+});
+const dropZone = $("#import-drop");
+dropZone.addEventListener("dragover", (event) => {
+  event.preventDefault();
+  dropZone.classList.add("dragover");
+});
+dropZone.addEventListener("dragleave", (event) => {
+  if (!dropZone.contains(event.relatedTarget)) dropZone.classList.remove("dragover");
+});
+dropZone.addEventListener("drop", (event) => {
+  event.preventDefault();
+  dropZone.classList.remove("dragover");
+  const file = event.dataTransfer?.files?.[0];
+  if (file) importFile(file);
 });
 
-// Whether "自己调整" is open is part of the view, so it lasts across reloads. It is mirrored on <body> for the
-// stylesheet, which shows the tray only while the editor is open.
-const tune = $("#tune");
-function syncTune() {
-  view.tune = tune.open;
-  document.body.dataset.tune = tune.open ? "open" : "closed";
-}
-function openTune() {
-  tune.open = true;
-  syncTune();
-  save();
-}
-// The browser fires this after any change of `open`, the visitor's or the page's own, so it reads the element.
-tune.addEventListener("toggle", () => {
-  syncTune();
-  save();
-});
-// The copy step's note links to the paste box, which lives in the folded editor.
-$("#use-note").addEventListener("click", (event) => {
-  if (!event.target.closest("#use-import")) return;
-  openTune();
-  showImport(true);
-});
+// ---------- the page's look and UI language ----------
 
-// ---------- the page's look ----------
-
-/**
- * Puts a skin on the page: on <html data-skin>, which the stylesheet styles by, and in the list that picks it.
- * The skin in effect and view.skin can differ. view.skin is what the visitor picked from the list, and save() keeps
- * only that; a ?skin=<id> in the address shows its skin for the visit without being picked, so it is never saved,
- * however often the page saves for other reasons, and the visitor's own pick comes back without it.
- */
-function showSkin(id) {
-  document.documentElement.dataset.skin = id;
-  $("#skin").value = id;
-}
-
-/** Drops ?skin= from the address once the visitor picks a skin, so that a reload shows their pick, not the address's. */
-function forgetSkinParam() {
+function forgetParam(name) {
   try {
     const url = new URL(location.href);
-    if (!url.searchParams.has("skin")) return;
-    url.searchParams.delete("skin");
+    if (!url.searchParams.has(name)) return;
+    url.searchParams.delete(name);
     history.replaceState(history.state, "", url.href);
   } catch {
-    // An address the browser will not rewrite keeps its ?skin=, whose skin a reload then shows again.
+    // An address the browser will not rewrite keeps its query string.
   }
 }
 
-$("#skin").addEventListener("change", (event) => {
-  const id = event.target.value;
+function paintModeButton(id = document.documentElement.dataset.skin) {
+  const button = $("#mode-toggle");
+  const ui = t();
+  const dark = isDarkSkin(id);
+  button.textContent = dark ? ui.modeToLight : ui.modeToDark;
+  button.title = dark ? ui.modeToLightTitle : ui.modeToDarkTitle;
+}
+
+function showSkin(id) {
+  document.documentElement.dataset.skin = id;
+  $("#skin").value = id;
+  lastSkinByScheme[SKIN_BY_ID.get(id).scheme] = id;
+  paintModeButton(id);
+}
+
+function pickUserSkin(id) {
   if (!isSkin(id)) return;
   showSkin(id);
   view.skin = id;
-  forgetSkinParam();
+  forgetParam("skin");
   save();
-  // Fonts, borders and padding differ between skins, and the sticky HUD's height with them: it is measured now, and
-  // again once the browser has drawn the new look.
   stageHeight();
   requestAnimationFrame(stageHeight);
+}
+
+$("#skin").addEventListener("change", (event) => pickUserSkin(event.target.value));
+$("#mode-toggle").addEventListener("click", () => {
+  const current = document.documentElement.dataset.skin;
+  pickUserSkin(isDarkSkin(current) ? lastSkinByScheme.light : lastSkinByScheme.dark);
+});
+darkMedia.addEventListener("change", () => {
+  const urlSkin = new URLSearchParams(location.search).get("skin");
+  if (view.skin !== null || isSkin(urlSkin)) return;
+  showSkin(systemDefaultSkin());
+  stageHeight();
+  requestAnimationFrame(stageHeight);
+});
+
+function setUiLang(nextLang) {
+  if (!isLang(nextLang)) return;
+  view.uiLang = nextLang;
+  clearCopyFeedback();
+  forgetParam("lang");
+  paint();
+  requestAnimationFrame(stageHeight);
+}
+
+$("#ui-lang").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-lang]");
+  if (button) setUiLang(button.dataset.lang);
 });
 
 // ---------- events: drag and drop on the board ----------
@@ -991,7 +1089,7 @@ board.addEventListener("drop", (event) => {
   target.apply();
   dragging = null;
   board.classList.remove("drag-seg", "drag-block");
-  paint();
+  paint({ chrome: false });
 });
 board.addEventListener("dragend", () => {
   dragging = null;
@@ -1008,70 +1106,76 @@ function showTray(open) {
 }
 $("#tray-toggle").addEventListener("click", () => showTray(!$("#tray").classList.contains("open")));
 
-/**
- * The tray's button and the copy step's button copy the same text. Where the browser refuses the clipboard, the
- * tray's button opens the tray, as it always has. The copy step's button may be pressed while the tray is hidden
- * with the editor, so it opens both, with the changes listed for copying by hand.
- */
-function copyButton(button) {
-  const label = button.textContent;
-  button.addEventListener("click", async () => {
-    // An empty HUD has nothing to copy; a script can still send a click to a disabled button.
-    if (button.disabled) return;
-    const text = exportText();
-    let done = false;
-    try {
-      await navigator.clipboard.writeText(text);
-      done = true;
-    } catch {
-      const scratch = document.createElement("textarea");
-      scratch.value = text;
-      document.body.append(scratch);
-      scratch.select();
-      done = document.execCommand("copy");
-      scratch.remove();
-    }
-    if (done) button.textContent = "已复制";
-    else if (button.id === "copy") {
-      button.textContent = "复制失败，请展开托盘手动复制";
-      showTray(true);
-    } else {
-      button.textContent = "复制失败，请从页面底部的托盘手动复制";
-      openTune();
-      showTray(true);
-    }
-    setTimeout(() => { button.textContent = label; }, 2400);
-  });
+function setTrayTab(tab) {
+  if (tab !== "json" && tab !== "diff") return;
+  view.trayTab = tab;
+  clearCopyFeedback();
+  paintTray();
+  save();
 }
-copyButton($("#copy"));
-copyButton($("#copy-main"));
+for (const tabBtn of $$("[data-tray-tab]")) {
+  tabBtn.addEventListener("click", () => setTrayTab(tabBtn.dataset.trayTab));
+}
+
+function clearCopyFeedback() {
+  if (copyFeedback) {
+    clearTimeout(copyFeedback);
+    copyFeedback = null;
+  }
+}
+
+$("#copy").addEventListener("click", async () => {
+  const button = $("#copy");
+  const text = view.trayTab === "diff" ? exportText() : exportJson();
+  let done = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    done = true;
+  } catch {
+    const scratch = document.createElement("textarea");
+    scratch.value = text;
+    document.body.append(scratch);
+    scratch.select();
+    done = document.execCommand("copy");
+    scratch.remove();
+  }
+  clearCopyFeedback();
+  if (done) {
+    button.textContent = t().copied;
+  } else {
+    button.textContent = t().copyFailed;
+    showTray(true);
+  }
+  copyFeedback = setTimeout(() => {
+    copyFeedback = null;
+    paintTray();
+  }, 2400);
+});
+
+$("#download-json").addEventListener("click", () => {
+  const blob = new Blob([`${exportJson()}\n`], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "config.json";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
 
 // ---------- start ----------
 
-$("#scenarios").innerHTML = SCENARIOS.map((entry) => `<button type="button" data-scenario="${escapeHtml(entry.id)}">${escapeHtml(entry.title)}</button>`).join("");
 $("#notes").value = view.notes;
-// Without styles the page has nothing to pick from, so copying becomes the first step.
-if (STYLES.length === 0) {
-  $("#styles").hidden = true;
-  for (const number of $$("#use .step-n")) number.textContent = "1";
-}
-tune.open = view.tune;
-syncTune();
-// The skin in effect is the one the script in <head> put on the page before it was first drawn: ?skin=<id>, else
-// view.skin, else the default. A page where that script never ran keeps the default its <html> was built with, and
-// an <html> naming no skin this page has gets the visitor's own pick, or the default when they never picked.
 const shownSkin = document.documentElement.dataset.skin;
-showSkin(isSkin(shownSkin) ? shownSkin : view.skin ?? DEFAULT_SKIN);
+showSkin(isSkin(shownSkin) ? shownSkin : view.skin ?? systemDefaultSkin());
 if (pasted) {
   $("#import-text").value = JSON.stringify(pasted, null, 2);
-  const problems = problemsOf(pasted);
-  paintImportStatus(problems.length > 0 ? "正在用你之前贴入的设置。其中这几项 claude-hud 不会原样采用：" : "正在用你之前贴入的设置。", { problems });
+  importStatus = { kind: "restored", problems: problemsOf(pasted), bad: false };
 }
 paint();
-// The sticky HUD's height, which the stylesheet works from, changes with the window too.
 addEventListener("resize", stageHeight);
 window.__builder = {
-  // The model is made again whenever a config.json is pasted, so this reads the current one.
   get model() {
     return model;
   },
@@ -1082,19 +1186,15 @@ window.__builder = {
     state = adopt(next);
     paint();
   },
+  getView: () => ({ ...view }),
+  setTrayTab,
   exportText,
+  exportJson,
   hud: { ...hud, ...(configProblems ? { configProblems } : {}) },
   importConfig,
   lines: () => [...lastLines],
-  applyStyle,
-  // The lines a style's card drew; none for an id no card drew.
-  styleLines: (id) => [...(cardLines.get(id) ?? [])],
-  // The unchanged settings the copy states all the same, as [key, value] pairs; none unless the HUD is or began as a style.
-  keeps: () => keeps().map((entry) => [entry.key, entry.value]),
-  // The page's own look: the skin in effect, and the ids of every skin the list offers.
   skin: () => document.documentElement.dataset.skin,
-  skins: () => [...SKINS]
+  skins: () => [...SKIN_BY_ID.keys()]
 };
-// A slow start can outlast the boot check's timer; the page works now, so its warning must not stay up.
 $("#boot-fail").hidden = true;
 document.documentElement.dataset.ready = "1";

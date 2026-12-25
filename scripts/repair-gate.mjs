@@ -18,7 +18,7 @@ function decide() {
   if (!commit) return { reason: "不知道上游提交，没法给修复去重" };
   if (String(process.env.AUTO_REPAIR ?? "").trim().toLowerCase() === "off") return { reason: "仓库变量 AUTO_REPAIR 是 off" };
   if (process.env.HAS_CREDENTIAL !== "true") {
-    return { reason: "没有设置 ANTHROPIC_API_KEY 或 CLAUDE_CODE_OAUTH_TOKEN，跳过自动修复（见 README 第一次设置的第 ③ 步）", notice: true };
+    return { reason: "没有设置 ANTHROPIC_API_KEY 或 CLAUDE_CODE_OAUTH_TOKEN，跳过自动修复（见 README.zh-CN.md 第一次设置的第 3 步）", notice: true };
   }
 
   const repo = repository();
