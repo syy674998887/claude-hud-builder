@@ -258,6 +258,10 @@ h1, h2, h3, p { margin: 0; }
 }
 @media (max-width: 760px) {
   .app { padding: 20px 16px 190px; }
+  /* The sample states do not fit one row of a phone, in English least of all, so they wrap as buttons of their own. */
+  .stage-bar .ctl { flex-wrap: wrap; }
+  #scenarios { flex-wrap: wrap; gap: 6px; box-shadow: none; }
+  #scenarios button { margin-left: 0; border-radius: var(--r-s); }
   .work { grid-template-columns: minmax(0, 1fr); }
   .role { grid-template-columns: minmax(0, 1fr); }
   .tray-bar, .tray-panel { padding-left: 16px; padding-right: 16px; }

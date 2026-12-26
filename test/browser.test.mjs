@@ -2108,7 +2108,11 @@ async function skinChecks(session, file) {
     try {
       const small = await step(phone, "a first visit", readSkin());
       if (small.value) firstVisitCheck(`${phone.name}: on a first visit`, small.value.facts);
-      await skinPass(phone, "on phone viewport", colours);
+      // In each language: the words are of different lengths, and either may be what makes the page too wide.
+      for (const id of ["en", "zh"]) {
+        await step(phone, `switching the page to ${id}`, click(`#ui-lang [data-lang="${id}"]`));
+        await skinPass(phone, `on phone viewport, in ${id}`, colours);
+      }
     } catch (error) {
       fail(inv, `${phone.name}: stopped at "${lastStep}": ${readable(phone.file, String(error?.stack ?? error))}`);
     } finally {
