@@ -1,52 +1,306 @@
-/* 终端: the page as a command-line tool. Monospace everywhere, phosphor green, square dashed frames.
-   The page's own boxes are dashed wireframes; the HUD previews keep a solid frame, round corners and their own
-   colour, so they read as the real terminal window sitting in it. */
+/* 命令行: geek TUI / tmux / CRT workstation.
+   Monospace everywhere, precision dot-matrix grid, 4-corner L-bracket reticles on work panes, live shell prompt
+   with blinking block cursor (█), CLI [ ] / [x] tags, [ bracketed ] actions, dark-only subtle CRT scan beam,
+   and a tmux bottom statusline. The HUD preview keeps its own real terminal colours & font. */
 html[data-skin="terminal"] {
-  color-scheme: dark;
-  --paper: #0c0f0d;
-  --sheet: #101412;
-  --field: #070908;
-  --ink: #c5d4c8;
-  --on-ink: #0c0f0d;
-  --slate: #7e9384;
-  --line: #34463a;
-  --marker: #45e07a;
-  --marker-ink: #03140a;
-  --warn: #ff6e6e;
-  --tray: #141a16;
-  --on-tray: #d8e6da;
-  --hover: #1b241e;
-  --marker-wash: rgba(69, 224, 122, 0.1);
-  --term-edge: #56685c;
-  --tray-soft: rgba(216, 230, 218, 0.68);
-  --tray-line: rgba(216, 230, 218, 0.3);
-  --tray-rule: rgba(216, 230, 218, 0.16);
-  --tray-rule-soft: rgba(216, 230, 218, 0.09);
   --body: Menlo, "SF Mono", ui-monospace, Monaco, Consolas, "DejaVu Sans Mono", "Liberation Mono", "PingFang SC", "Microsoft YaHei", "Noto Sans Mono CJK SC", "Noto Sans CJK SC", monospace;
   --head: var(--body);
   --head-weight: 700;
+  --bw: 1px;
   --rule-w: 2px;
   --r-xs: 0;
   --r-s: 0;
   --r-m: 0;
   --r-pill: 0;
 }
-html[data-skin="terminal"] .term { border-radius: 6px; }
-/* Panels are dashed frames. */
+
+/* ---- light: engineering blueprint dot-grid & emerald ink TUI ---- */
+html[data-skin="terminal"][data-mode="light"] {
+  color-scheme: light;
+  --paper: #eef4ef;
+  --sheet: #f7fbf8;
+  --field: #ffffff;
+  --ink: #0b1f13;
+  --on-ink: #effaf2;
+  --slate: #2f523c;
+  --line: #7fa08b;
+  --marker: #0d7a38;
+  --marker-ink: #ffffff;
+  --warn: #b91c1c;
+  --tray: #0b1f13;
+  --on-tray: #dff5e6;
+  --page-bg: var(--paper);
+  --sheet-bg: var(--sheet);
+  --stage-bg: var(--sheet);
+  --hover: #d8e9dd;
+  --focus: #0d7a38;
+  --marker-wash: rgba(13, 122, 56, 0.12);
+  --term-edge: #4c745b;
+  --tray-soft: rgba(223, 245, 230, 0.76);
+  --tray-line: rgba(223, 245, 230, 0.34);
+  --tray-rule: rgba(223, 245, 230, 0.22);
+  --tray-rule-soft: rgba(223, 245, 230, 0.10);
+  --shadow-card: 3px 3px 0 0 rgba(11, 31, 19, 0.14);
+  --shadow-btn: 2px 2px 0 0 rgba(11, 31, 19, 0.14);
+  --cli-glow: none;
+  --cli-head-bg: #d9eadf;
+  --cli-head-ink: #0b1f13;
+  --cli-grid:
+    radial-gradient(rgba(13, 122, 56, 0.18) 1px, transparent 1px),
+    repeating-linear-gradient(180deg, transparent 0 23px, rgba(13, 122, 56, 0.04) 23px 46px);
+  --cli-grid-size: 20px 20px, 100% 46px;
+  accent-color: #0d7a38;
+}
+
+/* ---- dark: obsidian phosphor CRT, dot-matrix grid & subtle scan beam ---- */
+html[data-skin="terminal"][data-mode="dark"] {
+  color-scheme: dark;
+  --paper: #060a07;
+  --sheet: #0b120d;
+  --field: #040705;
+  --ink: #cde8d3;
+  --on-ink: #060a07;
+  --slate: #799c83;
+  --line: #284733;
+  --marker: #39e579;
+  --marker-ink: #03150a;
+  --warn: #ff6b6b;
+  --tray: #0b150f;
+  --on-tray: #dcf5e3;
+  --page-bg: var(--paper);
+  --sheet-bg: var(--sheet);
+  --stage-bg: var(--sheet);
+  --hover: #13251a;
+  --focus: #39e579;
+  --marker-wash: rgba(57, 229, 121, 0.13);
+  --term-edge: #39e579;
+  --tray-soft: rgba(220, 245, 227, 0.74);
+  --tray-line: rgba(57, 229, 121, 0.36);
+  --tray-rule: rgba(57, 229, 121, 0.20);
+  --tray-rule-soft: rgba(57, 229, 121, 0.10);
+  --shadow-card: 3px 3px 0 0 #020402;
+  --shadow-btn: 2px 2px 0 0 #020402;
+  --cli-glow: 0 0 12px rgba(57, 229, 121, 0.34);
+  --cli-head-bg: #13261a;
+  --cli-head-ink: #39e579;
+  --cli-grid:
+    radial-gradient(rgba(57, 229, 121, 0.14) 1px, transparent 1px),
+    repeating-linear-gradient(180deg, rgba(57, 229, 121, 0.03) 0 1px, transparent 1px 4px);
+  --cli-grid-size: 24px 24px, 100% 4px;
+  accent-color: #39e579;
+}
+
+/* ---- animations ---- */
+@keyframes terminal-blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+@keyframes terminal-scan {
+  0% { transform: translateY(-20vh); }
+  100% { transform: translateY(115vh); }
+}
+@keyframes terminal-reveal {
+  0% { opacity: 0; transform: translateY(-4px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+/* ---- coordinate dot-grid & dark CRT scan beam ---- */
+html[data-skin="terminal"] body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+  background-image: var(--cli-grid);
+  background-size: var(--cli-grid-size);
+}
+html[data-skin="terminal"][data-mode="dark"] body::after {
+  content: "";
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 16vh;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(180deg, transparent 0%, rgba(57, 229, 121, 0.05) 55%, rgba(57, 229, 121, 0.09) 62%, transparent 100%);
+  animation: terminal-scan 9s linear infinite;
+}
+
+/* ---- shell banner header (opaque solid background so contrast probes measure .top h1 cleanly) ---- */
+html[data-skin="terminal"] .top {
+  padding: 10px 16px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--marker);
+  background: var(--sheet-bg);
+  box-shadow: var(--shadow-card);
+}
+html[data-skin="terminal"] .top h1 { font-size: 22px; line-height: 1.3; text-shadow: var(--cli-glow); }
+html[data-skin="terminal"] .top h1::before { content: "claude-hud@local:~$ "; content: "claude-hud@local:~$ " / ""; color: var(--marker); font-weight: 700; }
+html[data-skin="terminal"] .top h1::after {
+  content: " █";
+  content: " █" / "";
+  color: var(--marker);
+  font-size: 0.8em;
+  vertical-align: 0.05em;
+  animation: terminal-blink 1s steps(2, start) infinite;
+}
+html[data-skin="terminal"] .lede::before { content: "> "; content: "> " / ""; color: var(--marker); font-weight: 700; }
+
+/* ---- 4-corner L-bracket reticle frames on TUI panes ---- */
+html[data-skin="terminal"] .stage,
 html[data-skin="terminal"] .right,
-html[data-skin="terminal"] .import { border: 1px dashed var(--line); }
-html[data-skin="terminal"] .stage { border-bottom-style: dashed; }
+html[data-skin="terminal"] .import,
+html[data-skin="terminal"] .sim-panel {
+  border: 1px solid var(--line);
+  background-color: var(--sheet-bg);
+  background-image:
+    linear-gradient(var(--marker), var(--marker)), linear-gradient(var(--marker), var(--marker)),
+    linear-gradient(var(--marker), var(--marker)), linear-gradient(var(--marker), var(--marker)),
+    linear-gradient(var(--marker), var(--marker)), linear-gradient(var(--marker), var(--marker)),
+    linear-gradient(var(--marker), var(--marker)), linear-gradient(var(--marker), var(--marker));
+  background-repeat: no-repeat;
+  background-size: 10px 2px, 2px 10px, 10px 2px, 2px 10px, 10px 2px, 2px 10px, 10px 2px, 2px 10px;
+  background-position: 0 0, 0 0, 100% 0, 100% 0, 0 100%, 0 100%, 100% 100%, 100% 100%;
+  box-shadow: var(--shadow-card);
+}
+html[data-skin="terminal"] .stage { padding: 12px 16px; border-bottom: 1px solid var(--line); }
+html[data-skin="terminal"] .stage .term {
+  border-radius: 0;
+  border: 1px solid var(--term-edge);
+  box-shadow: 0 0 0 1px var(--paper), 0 0 0 2px var(--line), var(--shadow-card);
+}
+html[data-skin="terminal"] .stage-note::before { content: "// "; content: "// " / ""; color: var(--slate); }
+html[data-skin="terminal"] .sim-panel { margin-top: 2px; }
+html[data-skin="terminal"] .sim-panel:not([hidden]),
+html[data-skin="terminal"] .import:not([hidden]),
+html[data-skin="terminal"] .tray.open .tray-panel { animation: terminal-reveal 120ms ease-out both; }
+
+/* ---- headings & panel headers ---- */
+html[data-skin="terminal"] .work h2,
+html[data-skin="terminal"] #whole h2 { font-size: 16px; padding-bottom: 5px; border-bottom: 1px dashed var(--line); letter-spacing: 0.03em; }
+html[data-skin="terminal"] .work h2::before,
+html[data-skin="terminal"] #whole h2::before { content: "# "; content: "# " / ""; color: var(--marker); }
+html[data-skin="terminal"] .sub::before { content: "## "; content: "## " / ""; color: var(--marker); }
+html[data-skin="terminal"] .tag-group h3::before { content: ":: "; content: ":: " / ""; color: var(--marker); }
+html[data-skin="terminal"] .right h2,
+html[data-skin="terminal"] .import-title {
+  margin: -4px -8px 8px;
+  padding: 4px 10px;
+  border-bottom: 1px dashed var(--line);
+  background: var(--cli-head-bg);
+  color: var(--cli-head-ink);
+  font-size: 13px;
+  font-weight: 700;
+}
+html[data-skin="terminal"] .right h2::before,
+html[data-skin="terminal"] .import-title::before { content: "[ "; content: "[ " / ""; opacity: 0.75; }
+html[data-skin="terminal"] .right h2::after,
+html[data-skin="terminal"] .import-title::after { content: " ]"; content: " ]" / ""; opacity: 0.75; }
+html[data-skin="terminal"] .hosted-note { border: 1px dashed var(--line); border-left: 3px solid var(--marker); box-shadow: var(--shadow-card); }
+
+/* ---- bracketed buttons, segmented controls & inputs ---- */
+html[data-skin="terminal"] .plain-btn,
+html[data-skin="terminal"] .choice,
+html[data-skin="terminal"] .row-btn,
+html[data-skin="terminal"] .seg button,
+html[data-skin="terminal"] .sw {
+  background: var(--sheet-bg);
+  transition: background-color 80ms linear, border-color 80ms linear, color 80ms linear, box-shadow 80ms linear;
+}
+html[data-skin="terminal"] .plain-btn::before { content: "[ "; content: "[ " / ""; color: var(--slate); }
+html[data-skin="terminal"] .plain-btn::after { content: " ]"; content: " ]" / ""; color: var(--slate); }
+html[data-skin="terminal"] .plain-btn:hover { border-color: var(--marker); background: var(--hover); box-shadow: 0 0 0 1px var(--marker); }
+html[data-skin="terminal"] .plain-btn:hover::before,
+html[data-skin="terminal"] .plain-btn:hover::after { color: var(--marker); }
+html[data-skin="terminal"] .plain-btn:active { background: var(--marker); color: var(--marker-ink); }
+html[data-skin="terminal"] .choice:hover:not(:disabled),
+html[data-skin="terminal"] .seg button:hover,
+html[data-skin="terminal"] .sw:hover { border-color: var(--marker); background: var(--hover); }
+html[data-skin="terminal"] .row-btn:hover:not(:disabled),
+html[data-skin="terminal"] .choice[aria-pressed="true"],
+html[data-skin="terminal"] .seg button[aria-pressed="true"],
+html[data-skin="terminal"] .sim-toggle[aria-expanded="true"] {
+  background: var(--marker);
+  border-color: var(--marker);
+  color: var(--marker-ink);
+  font-weight: 700;
+  box-shadow: var(--cli-glow);
+}
+html[data-skin="terminal"] .sim-toggle[aria-expanded="true"]::before,
+html[data-skin="terminal"] .sim-toggle[aria-expanded="true"]::after { color: var(--marker-ink); }
+html[data-skin="terminal"] .sw[aria-pressed="true"],
+html[data-skin="terminal"] .sw-hex.on,
+html[data-skin="terminal"] .sw-hex-text.on { border-color: var(--marker); box-shadow: inset 0 0 0 1px var(--marker); background: var(--marker-wash); }
+html[data-skin="terminal"] select,
+html[data-skin="terminal"] input[type="text"],
+html[data-skin="terminal"] input[type="number"],
+html[data-skin="terminal"] textarea { background: var(--field); }
+html[data-skin="terminal"] select:focus-visible,
+html[data-skin="terminal"] input:focus-visible,
+html[data-skin="terminal"] textarea:focus-visible { border-color: var(--marker); box-shadow: var(--cli-glow); }
+
+/* ---- CLI [ ] / [x] checkbox tags ---- */
+html[data-skin="terminal"] .tag { border-style: dashed; background: var(--sheet-bg); transition: background-color 80ms linear, border-color 80ms linear; }
+html[data-skin="terminal"] .tag:not(.on) .tag-main::before { content: "[ ] "; content: "[ ] " / ""; color: var(--slate); }
+html[data-skin="terminal"] .tag:hover { border-style: solid; border-color: var(--marker); background: var(--hover); }
+html[data-skin="terminal"] .tag.on {
+  border-style: solid;
+  border-color: var(--marker);
+  background: var(--marker);
+  color: var(--marker-ink);
+  box-shadow: var(--shadow-btn), var(--cli-glow);
+}
+html[data-skin="terminal"] .tag.on .tag-main::before { content: "[x] "; content: "[x] " / ""; }
+html[data-skin="terminal"] .tag.sel { box-shadow: 0 0 0 2px var(--paper), 0 0 0 4px var(--marker); }
+
+/* ---- layout board ---- */
+html[data-skin="terminal"] .block { border-color: var(--line); box-shadow: var(--shadow-card); }
+html[data-skin="terminal"] .block.drop-before,
+html[data-skin="terminal"] .piece.drop-before { box-shadow: -4px 0 0 var(--marker), var(--shadow-card); }
+html[data-skin="terminal"] .block.drop-after,
+html[data-skin="terminal"] .piece.drop-after { box-shadow: 4px 0 0 var(--marker), var(--shadow-card); }
+html[data-skin="terminal"] .block-label { border-color: var(--marker); color: var(--marker); font-weight: 700; }
+html[data-skin="terminal"] .piece { border-style: dashed; }
+html[data-skin="terminal"] .row-n { font-weight: 700; }
+html[data-skin="terminal"] .pin { background: var(--marker); color: var(--marker-ink); font-weight: 700; }
 html[data-skin="terminal"] #whole,
 html[data-skin="terminal"] .about { border-top-style: dashed; }
 html[data-skin="terminal"] .role { border-bottom-style: dashed; }
-html[data-skin="terminal"] .tray { box-shadow: 0 -1px 0 var(--line); }
-/* Prompt marks on headings only. The second declaration keeps screen readers from reading the mark out, where the
-   browser knows that syntax; the others keep the first. */
-html[data-skin="terminal"] .top h1::before { content: "$ "; content: "$ " / ""; color: var(--marker); }
-html[data-skin="terminal"] .work h2::before,
-html[data-skin="terminal"] #whole h2::before { content: "# "; content: "# " / ""; color: var(--slate); }
-html[data-skin="terminal"] .sub::before { content: "## "; content: "## " / ""; color: var(--slate); }
-/* Green means "in use" here, so problems and the boot failure are told in red. */
+
+/* ---- tmux statusline bottom tray ---- */
+html[data-skin="terminal"] .tray { border-top: 2px solid var(--marker); box-shadow: 0 -1px 0 var(--line); }
+html[data-skin="terminal"] .tray-count::before {
+  content: "TMUX ";
+  content: "TMUX " / "";
+  margin-right: 8px;
+  padding: 1px 6px;
+  background: var(--marker);
+  color: var(--marker-ink);
+  font-size: 11px;
+  font-weight: 700;
+}
+html[data-skin="terminal"] .tray .primary { font-weight: 700; box-shadow: var(--cli-glow); }
+html[data-skin="terminal"] .tray .primary::before { content: "[ "; content: "[ " / ""; }
+html[data-skin="terminal"] .tray .primary::after { content: " ]"; content: " ]" / ""; }
 html[data-skin="terminal"] .picks .bad { color: var(--warn); }
-html[data-skin="terminal"] .boot-fail { background: transparent; color: var(--warn); box-shadow: inset 0 0 0 1px var(--warn); }
-html[data-skin="terminal"] input[type="checkbox"] { accent-color: var(--ink); }
+html[data-skin="terminal"] .boot-fail { background: var(--sheet-bg); color: var(--warn); border: 1px solid var(--warn); }
+html[data-skin="terminal"] .json-out { border-style: dashed; }
+
+@media (max-width: 760px) {
+  html[data-skin="terminal"] .top h1::before { content: "$ "; content: "$ " / ""; }
+  html[data-skin="terminal"] .top h1 { font-size: 19px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-skin="terminal"] .top h1::after,
+  html[data-skin="terminal"][data-mode="dark"] body::after,
+  html[data-skin="terminal"] .sim-panel:not([hidden]),
+  html[data-skin="terminal"] .import:not([hidden]),
+  html[data-skin="terminal"] .tray.open .tray-panel { animation: none; }
+  html[data-skin="terminal"] .plain-btn,
+  html[data-skin="terminal"] .choice,
+  html[data-skin="terminal"] .row-btn,
+  html[data-skin="terminal"] .seg button,
+  html[data-skin="terminal"] .sw,
+  html[data-skin="terminal"] .tag { transition: none; }
+}

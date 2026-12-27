@@ -19,8 +19,8 @@ import { buildCatalog, schemaFrom } from "../src/catalog.js";
 import { createModel, getPath, sanitizeImport, setPath } from "../src/model.js";
 import { EN, tOption, UI } from "../src/i18n.js";
 import { OVERLAY } from "../src/overlay.js";
-import { makeDemo, renderHud, SCENARIOS } from "../src/sim.js";
-import { DEFAULT_DARK_SKIN, DEFAULT_SKIN, ROOT_SKIN, skins as pageSkins } from "../src/skins.js";
+import { makeDemo, renderHud, SCENARIOS, scenarioValues, simPatch } from "../src/sim.js";
+import { DEFAULT_MODE, DEFAULT_SKIN, MODES, ROOT_SKIN, skins as pageSkins } from "../src/skins.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const pluginDir = findPlugin(process.argv[2] || process.env.CLAUDE_HUD_DIR);
@@ -85,7 +85,6 @@ const demo = makeDemo(NOW);
 const WIDTHS = [140, 60];
 const VIEWS = SCENARIOS.flatMap((scenario) => WIDTHS.map((width) => ({ scenario, width, name: `scenario ${scenario.id}, width ${width}` })));
 const draw = (raw, view) => renderHud(hud, raw, { demo, patch: view.scenario.patch(NOW), width: view.width, now: NOW });
-const linesOf = (pairs) => pairs.map(([key, value]) => `${key}=${JSON.stringify(value)}`);
 
 function firstDifference(a, b) {
   const at = a.findIndex((line, index) => line !== b[index]);
@@ -726,7 +725,6 @@ function checkImportAndI18n(ctx) {
   for (const seg of ctx.catalog.segments) if (seg.known && !EN.segments[seg.id]) fail(inv, `segment ${seg.id} missing English title`);
   for (const blk of ctx.catalog.blocks) if (blk.known && !EN.blocks[blk.id]) fail(inv, `block ${blk.id} missing English title`);
   for (const tag of ctx.catalog.tags) if (!tag.auto && !EN.tags[tag.id]?.title) fail(inv, `tag ${tag.id} missing English title`);
-  for (const sc of SCENARIOS) if (!EN.scenarios[sc.id]?.title || !EN.scenarios[sc.id]?.note) fail(inv, `scenario ${sc.id} missing English wording`);
   for (const opt of [...ctx.catalog.tags.flatMap((t) => t.options), ...ctx.catalog.globals]) {
     if (opt.key === "language" || opt.source === "upstream") continue;
     const tr = tOption(opt, "en", "");
@@ -735,6 +733,49 @@ function checkImportAndI18n(ctx) {
     }
   }
   if (!UI.zh || !UI.en) fail(inv, "UI must export both zh and en");
+
+  // Custom simulation slider overrides produce valid real claude-hud renders across all parameters.
+  const simDemo = makeDemo(NOW);
+  const baseVals = scenarioValues(simDemo, null, NOW);
+  if (typeof baseVals.contextPct !== "number" || typeof baseVals.usage5h !== "number" || typeof baseVals.usage5hElapsed !== "number") {
+    fail(inv, `scenarioValues returned unexpected shape: ${json(baseVals)}`);
+  }
+  for (const overrides of [
+    { contextPct: 92, usage5h: 81, usage7d: 95, usage5hElapsed: 90, modelName: "Claude Opus 4.6 (1M context)", effort: "high", branch: "main", vcs: "git", worktree: true, dirty: false, ahead: 7, behind: 2, cacheHitPct: 42, memoryPct: 88, compactions: 4, agents: 2, workflows: 3, active: true },
+    { contextPct: 3, usage5h: 5, usage7d: 10, vcs: "jj", branch: "dev", worktree: false, dirty: true, active: false }
+  ]) {
+    const customPatch = simPatch(simDemo, overrides, NOW);
+    const cfg = overrides.vcs === "jj"
+      ? { gitStatus: { enabled: true, showFileStats: true }, jjStatus: { enabled: true, showConflicts: true } }
+      : { gitStatus: { enabled: true, showFileStats: true } };
+    const customLines = attempt(inv, "renderHud with custom simPatch", () => renderHud(hud, cfg, { demo: simDemo, patch: customPatch, width: 120, now: NOW }));
+    if (!Array.isArray(customLines) || customLines.length === 0) fail(inv, `renderHud with custom simPatch (${json(overrides)}) returned no lines`);
+    const plain = stripAnsi(customLines.join("\n"));
+    if (overrides.vcs === "jj" && !plain.includes("!conflict")) {
+      fail(inv, `jj dirty simulation did not trigger !conflict in claude-hud render: ${json(customLines.map(stripAnsi))}`);
+    }
+    if ((!overrides.dirty || overrides.vcs === "jj") && (plain.includes("+148") || plain.includes("login.ts"))) {
+      fail(inv, `clean or jj simulation leaked stale git diff/files: ${json(customLines.map(stripAnsi))}`);
+    }
+    if (overrides.vcs !== "jj" && !customPatch.gitStatus.branchUrl?.endsWith(`/${overrides.branch}`)) {
+      fail(inv, `simPatch branchUrl did not track branch ${overrides.branch}: ${json(customPatch.gitStatus.branchUrl)}`);
+    }
+  }
+
+  // Row-level moveRow swaps visible rows cleanly and is its own inverse.
+  const rowState = ctx.model.fromCurrent();
+  const visBefore = ctx.model.visibleRows(rowState);
+  if (visBefore.length >= 2) {
+    ctx.model.moveRow(rowState, 0, 1);
+    const visAfter = ctx.model.visibleRows(rowState);
+    if (!same(visAfter[0], visBefore[1]) || !same(visAfter[1], visBefore[0])) {
+      fail(inv, `moveRow(0, +1) did not swap first two rows: ${json(visBefore)} -> ${json(visAfter)}`);
+    }
+    ctx.model.moveRow(rowState, 1, -1);
+    if (!same(ctx.model.visibleRows(rowState), visBefore)) {
+      fail(inv, `moveRow(1, -1) did not restore original rows`);
+    }
+  }
 }
 
 // ---------- invariant 10: the page's skins ----------
@@ -898,6 +939,23 @@ function readCss(text) {
       } else if (/^@(?:media|supports)\b/i.test(prelude)) {
         nodes.push({ kind: "group", prelude, within, line: piece.line });
         list([...within, prelude]);
+      } else if (/^@keyframes\b/i.test(prelude)) {
+        const stops = [];
+        for (;;) {
+          const stopPiece = scan("{};");
+          const stopPrelude = stopPiece.text.replace(/\s+/g, " ").trim();
+          if (stopPiece.stop === "") {
+            problems.push(`line ${piece.line}: ${prelude} is never closed`);
+            break;
+          }
+          at += 1;
+          if (stopPiece.stop === "}") {
+            if (stopPrelude !== "") problems.push(`line ${stopPiece.line}: "${stopPrelude}" stands before a } inside ${prelude}`);
+            break;
+          }
+          if (stopPiece.stop === "{") stops.push({ prelude: stopPrelude, line: stopPiece.line, declarations: declarations(stopPiece.line) });
+        }
+        nodes.push({ kind: "keyframes", prelude, within, line: piece.line, stops });
       } else if (prelude.startsWith("@")) {
         nodes.push({ kind: "at-rule", prelude, within, line: piece.line });
         skip(piece.line);
@@ -1004,7 +1062,6 @@ function skinListProblems() {
     const at = `src/skins.js, skin ${index + 1} (${json(skin?.id)})`;
     if (typeof skin?.id !== "string" || !/^[a-z]+$/.test(skin.id)) problems.push(`${at}: the id is not lowercase letters only`);
     for (const field of ["name", "blurb"]) if (typeof skin?.[field] !== "string" || skin[field].trim() === "") problems.push(`${at}: the ${field} is empty`);
-    if (skin?.scheme !== "light" && skin?.scheme !== "dark") problems.push(`${at}: the scheme is ${json(skin?.scheme)}, not "light" or "dark"`);
   }
   for (const field of ["id", "name", "blurb"]) {
     const values = pageSkins.map((skin) => skin?.[field]);
@@ -1013,41 +1070,73 @@ function skinListProblems() {
   }
   const ids = pageSkins.map((skin) => skin?.id);
   if (!ids.includes(DEFAULT_SKIN)) problems.push(`DEFAULT_SKIN is ${json(DEFAULT_SKIN)}, which src/skins.js does not list`);
-  if (!ids.includes(DEFAULT_DARK_SKIN)) problems.push(`DEFAULT_DARK_SKIN is ${json(DEFAULT_DARK_SKIN)}, which src/skins.js does not list`);
-  if (pageSkins.find((skin) => skin?.id === DEFAULT_DARK_SKIN)?.scheme !== "dark") problems.push(`DEFAULT_DARK_SKIN (${json(DEFAULT_DARK_SKIN)}) does not have scheme "dark"`);
   if (!ids.includes(ROOT_SKIN)) problems.push(`ROOT_SKIN is ${json(ROOT_SKIN)}, which src/skins.js does not list`);
   return problems;
 }
 
-/** What is wrong with one skin's file, and the colours its first rule gives. */
+/** What is wrong with one skin's file, and the colours its light and dark mode blocks give. */
 function skinFileProblems(skin, text) {
   const head = `html[data-skin="${skin.id}"]`;
+  const lightHead = `${head}[data-mode="light"]`;
+  const darkHead = `${head}[data-mode="dark"]`;
   const { nodes, problems } = readCss(text);
   // The page's stylesheet is the raw text of a <style> element, which the first </style anywhere ends, comments too.
   if (/<\/style/i.test(text)) problems.push("it holds </style, which would end the page's <style> element there, and the page's look with it");
-  // The skin's own block, which comes first: the colours are read from it even where something stands before it.
-  const first = nodes[0];
-  const own = nodes.find((node) => node.kind === "rule" && node.within.length === 0 && node.prelude === head);
-  if (own === undefined || own !== first) {
-    problems.push(`its first rule must be ${head} { ... }, not ${first ? `${first.prelude}${first.within.length > 0 ? ` inside ${first.within.join(" and ")}` : ""}` : "nothing"}`);
-  }
-  let colours = {};
-  if (own !== undefined) {
-    const found = skinColours(own, skin.scheme, own === first ? "its first rule" : `its ${head} rule`);
+  const lightRules = nodes.filter((node) => node.kind === "rule" && node.within.length === 0 && node.prelude === lightHead);
+  const darkRules = nodes.filter((node) => node.kind === "rule" && node.within.length === 0 && node.prelude === darkHead);
+  if (lightRules.length !== 1) problems.push(`it has ${lightRules.length} top-level ${lightHead} blocks; each skin must have exactly one`);
+  if (darkRules.length !== 1) problems.push(`it has ${darkRules.length} top-level ${darkHead} blocks; each skin must have exactly one`);
+  const lightRule = lightRules[0];
+  const darkRule = darkRules[0];
+  const colours = { light: {}, dark: {} };
+  if (lightRule !== undefined) {
+    const found = skinColours(lightRule, "light", `its ${lightHead} block`);
     problems.push(...found.problems);
-    colours = found.colours;
+    colours.light = found.colours;
   }
+  if (darkRule !== undefined) {
+    const found = skinColours(darkRule, "dark", `its ${darkHead} block`);
+    problems.push(...found.problems);
+    colours.dark = found.colours;
+  }
+  const paletteRules = new Set([lightRule, darkRule].filter(Boolean));
+  const definedKeyframes = new Set();
+  let hasActiveAnimation = false;
+  let hasReducedMotionDisable = false;
   for (const node of nodes) {
     const where = `line ${node.line}`;
     if (node.kind === "statement") {
-      problems.push(/^@import\b/i.test(node.prelude) ? `${where}: @import loads a stylesheet from elsewhere` : `${where}: ${node.prelude} is not a rule; a skin holds rules only, inside @media and @supports at most`);
+      problems.push(/^@import\b/i.test(node.prelude) ? `${where}: @import loads a stylesheet from elsewhere` : `${where}: ${node.prelude} is not a rule; a skin holds rules only, inside @media and @supports, or @keyframes ${skin.id}-*`);
+      continue;
+    }
+    if (node.kind === "keyframes") {
+      const kf = /^@keyframes\s+([a-z][a-z0-9-]*)$/i.exec(node.prelude);
+      if (!kf || !kf[1].startsWith(`${skin.id}-`)) {
+        problems.push(`${where}: "${node.prelude}" must be named @keyframes ${skin.id}-<name> so it cannot collide with other skins`);
+      } else {
+        definedKeyframes.add(kf[1]);
+      }
+      for (const stop of node.stops) {
+        for (const { name, value, line } of stop.declarations) {
+          const at = `line ${line}`;
+          const property = name.startsWith("--") ? name : name.toLowerCase();
+          if (property.startsWith("--t-")) problems.push(`${at}: it sets ${property}, one of the terminal's colours, which belong to the HUD`);
+          if (property === "--mono") problems.push(`${at}: it sets --mono, the font the HUD is drawn in, column by column`);
+          if (/!\s*important/i.test(value)) problems.push(`${at}: ${property} is !important`);
+          for (const target of loads(value).map((reference) => reference.trim())) {
+            if (!/^data:image\//i.test(target)) problems.push(`${at}: ${property} loads ${json(clip(target, 80))}; a skin loads nothing but a small data: image`);
+            else if (dataBytes(target) >= 1024) problems.push(`${at}: ${property} holds a data: image of ${dataBytes(target)} bytes; a skin's images stay under 1 KB`);
+          }
+        }
+      }
       continue;
     }
     if (node.kind === "at-rule") {
-      problems.push(`${where}: ${node.prelude.split(/[\s({]/)[0]} is not allowed; a skin holds rules only, inside @media and @supports at most`);
+      problems.push(`${where}: ${node.prelude.split(/[\s({]/)[0]} is not allowed; a skin holds rules only, inside @media and @supports, or @keyframes ${skin.id}-*`);
       continue;
     }
     if (node.kind !== "rule") continue;
+    const inReducedMotion = node.within.some((group) => /prefers-reduced-motion\s*:\s*reduce/i.test(group));
     const selectors = selectorsOf(node.prelude);
     const strays = selectors.filter((selector) => !selector.startsWith(head));
     if (strays.length > 0) problems.push(`${where}: the selector ${strays.join(", ")}${node.within.length > 0 ? ` (inside ${node.within.join(" and ")})` : ""} does not start with ${head}, so it reaches past this skin`);
@@ -1059,8 +1148,8 @@ function skinFileProblems(skin, text) {
       const property = name.startsWith("--") ? name : name.toLowerCase();
       if (property.startsWith("--t-")) problems.push(`${at}: it sets ${property}, one of the terminal's colours, which belong to the HUD`);
       if (property === "--mono") problems.push(`${at}: it sets --mono, the font the HUD is drawn in, column by column`);
-      if (node !== own && property.startsWith("--") && SKIN_COLOURS.includes(property.slice(2))) {
-        problems.push(`${at}: it sets ${property} again, outside the skin's first rule; each colour token is one colour, set once, so that what the checks measure is what the page shows`);
+      if (!paletteRules.has(node) && property.startsWith("--") && SKIN_COLOURS.includes(property.slice(2))) {
+        problems.push(`${at}: it sets ${property} outside ${lightHead} / ${darkHead}; each colour token is one colour per mode, set once, so that what the checks measure is what the page shows`);
       }
       if (/!\s*important/i.test(value)) problems.push(`${at}: ${property} is !important`);
       if (colourClass) problems.push(`${at}: it sets ${property} for ${node.prelude}; the .c-* classes colour the HUD's text, and no skin touches them`);
@@ -1070,10 +1159,17 @@ function skinFileProblems(skin, text) {
       if ((property === "--shadow-card" || property === "--shadow-btn") && (value === "" || /^none$/i.test(value) || CSS_WIDE.test(value))) {
         problems.push(`${at}: ${property} is ${json(value)}; it sits inside lists of shadows, so it must always be a shadow`);
       }
-      if ((property === "animation" || property.startsWith("animation-")) && !/^(?:none|0s?)$/i.test(value) && !CSS_WIDE.test(value)) problems.push(`${at}: it sets ${property}; nothing on the page moves by itself`);
+      if (property === "animation" || property.startsWith("animation-")) {
+        if (/^(?:none|0s?)$/i.test(value)) {
+          if (inReducedMotion) hasReducedMotionDisable = true;
+        } else if (!CSS_WIDE.test(value)) {
+          if (hud) problems.push(`${at}: it animates ${node.prelude}, which belongs to the HUD`);
+          hasActiveAnimation = true;
+        }
+      }
       if (/^transition(?:-duration|-delay)?$/.test(property)) {
-        const slow = [...value.matchAll(/(\d*\.?\d+)(ms|s)(?![\w-])/gi)].map((match) => Number(match[1]) * (match[2].toLowerCase() === "s" ? 1000 : 1)).filter((ms) => ms > 150);
-        if (slow.length > 0) problems.push(`${at}: ${property} takes ${slow.map((ms) => `${ms}ms`).join(", ")}; a transition takes 150ms at most`);
+        const slow = [...value.matchAll(/(\d*\.?\d+)(ms|s)(?![\w-])/gi)].map((match) => Number(match[1]) * (match[2].toLowerCase() === "s" ? 1000 : 1)).filter((ms) => ms > 350);
+        if (slow.length > 0) problems.push(`${at}: ${property} takes ${slow.map((ms) => `${ms}ms`).join(", ")}; a transition takes 350ms at most`);
       }
       const family = property === "font-family" || FONT_TOKENS.includes(property) ? value : property === "font" ? fontFamilyOf(value) : null;
       if (family !== null && !family.includes("var(") && !CSS_WIDE.test(family)) {
@@ -1086,29 +1182,43 @@ function skinFileProblems(skin, text) {
       }
     }
   }
+  if ((hasActiveAnimation || definedKeyframes.size > 0) && !hasReducedMotionDisable) {
+    problems.push(`it defines animations without an @media (prefers-reduced-motion: reduce) rule setting animation: none`);
+  }
   return { problems, colours };
 }
 
-/** What is wrong with the default look, src/builder.css, and the colours its :root block gives. */
+/** What is wrong with the default look, src/builder.css, and the colours its light (:root) and dark blocks give. */
 function defaultLookProblems(text, skin) {
+  const darkHead = `html[data-skin="${skin.id}"][data-mode="dark"]`;
   const { nodes, problems } = readCss(text);
   if (/<\/style/i.test(text)) problems.push("it holds </style, which would end the page's <style> element there");
   const roots = nodes.filter((node) => node.kind === "rule" && node.prelude === ":root");
-  if (roots.length !== 1) problems.push(`it has ${roots.length} :root blocks; the default look is exactly one`);
+  if (roots.length !== 1) problems.push(`it has ${roots.length} :root blocks; the default look's light palette is exactly one`);
+  const darkRoots = nodes.filter((node) => node.kind === "rule" && node.prelude === darkHead);
+  if (darkRoots.length !== 1) problems.push(`it has ${darkRoots.length} ${darkHead} blocks; the default look's dark palette is exactly one`);
   const root = roots[0];
-  let colours = {};
+  const darkRoot = darkRoots[0];
+  const colours = { light: {}, dark: {} };
   if (root) {
     if (root.within.length > 0) problems.push(`its :root block sits inside ${root.within.join(" and ")}`);
-    const found = skinColours(root, skin.scheme, "its :root block");
+    const found = skinColours(root, "light", "its :root block");
     problems.push(...found.problems);
-    colours = found.colours;
+    colours.light = found.colours;
+  }
+  if (darkRoot) {
+    if (darkRoot.within.length > 0) problems.push(`its ${darkHead} block sits inside ${darkRoot.within.join(" and ")}`);
+    const found = skinColours(darkRoot, "dark", `its ${darkHead} block`);
+    problems.push(...found.problems);
+    colours.dark = found.colours;
   }
   // The terminal's own colours are the HUD's, the same in every skin; everything else takes its colours from tokens.
   const terminal = new Set(['body[data-term="dark"]', 'body[data-term="light"]']);
+  const paletteRules = new Set([root, darkRoot].filter(Boolean));
   for (const node of nodes) {
-    if (node.kind !== "rule" || node === root) continue;
+    if (node.kind !== "rule" || paletteRules.has(node)) continue;
     for (const { name, value, line } of node.declarations) {
-      if (name.startsWith("--") && SKIN_COLOURS.includes(name.slice(2))) problems.push(`line ${line}: ${node.prelude} sets ${name} again; the colour tokens are set in :root alone, so that each skin's colours hold everywhere`);
+      if (name.startsWith("--") && SKIN_COLOURS.includes(name.slice(2))) problems.push(`line ${line}: ${node.prelude} sets ${name} again; the colour tokens are set in :root and ${darkHead} alone, so that each skin's colours hold everywhere`);
       if (terminal.has(node.prelude)) continue;
       const literal = colourLiteral(value);
       if (literal !== null) problems.push(`line ${line}: ${node.prelude} gives ${name} the fixed colour ${literal}, which no skin can change; take a token from :root instead`);
@@ -1150,45 +1260,50 @@ function buildPage() {
 }
 
 /**
- * Runs the page's script that picks the skin before the page is drawn, as a browser would on a first visit, with an
- * address, a skin saved with the view (in the storage entry src/app.js saves it in) or neither, and storage that
- * cannot be read; says where it picks another skin than the rule (?skin=, else the saved one, else the default).
+ * Runs the page's script that picks the skin and mode before the page is drawn, as a browser would on a first visit,
+ * with URL params (?skin= / ?mode=), saved view values, OS preference, or unreadable storage.
  */
 function pickerProblems(script, storeKey) {
   const problems = [];
   const ids = pageSkins.map((skin) => skin.id);
   const [one, two] = ids.filter((id) => id !== DEFAULT_SKIN);
-  const saved = (skin, key = storeKey) => ({ [key]: JSON.stringify({ state: null, view: { scenario: SCENARIOS[0].id, skin } }) });
+  const saved = (view, key = storeKey) => ({ [key]: JSON.stringify({ state: null, view }) });
+  // [label, search, storage, wantSkin, wantMode, osDark]
   const cases = [
-    ["a first visit", "", {}, DEFAULT_SKIN],
-    ...ids.map((id) => [`?skin=${id}`, `?skin=${id}`, {}, id]),
-    ["an unknown ?skin=", "?skin=nosuchskin", {}, DEFAULT_SKIN],
-    ["an unknown skin saved", "", saved("nosuchskin"), DEFAULT_SKIN],
-    ["no skin saved with the view", "", { [storeKey]: JSON.stringify({ state: null, view: { scenario: SCENARIOS[0].id } }) }, DEFAULT_SKIN],
-    ["saved text that is not JSON", "", { [storeKey]: "{\"view\": " }, DEFAULT_SKIN],
-    ["saved JSON of another shape", "", { [storeKey]: "{\"state\": 42, \"view\": [\"x\"]}" }, DEFAULT_SKIN],
-    ["storage that refuses to be read", "", "refuses", DEFAULT_SKIN],
-    ["no storage at all", "", "none", DEFAULT_SKIN]
+    ["a first visit (light OS)", "", {}, DEFAULT_SKIN, DEFAULT_MODE, false],
+    ["a first visit (dark OS)", "", {}, DEFAULT_SKIN, "dark", true],
+    ...ids.map((id) => [`?skin=${id} (light OS)`, `?skin=${id}`, {}, id, DEFAULT_MODE, false]),
+    ...ids.map((id) => [`?skin=${id} (dark OS)`, `?skin=${id}`, {}, id, "dark", true]),
+    ["?mode=dark (light OS)", "?mode=dark", {}, DEFAULT_SKIN, "dark", false],
+    ["?mode=light (dark OS)", "?mode=light", {}, DEFAULT_SKIN, "light", true],
+    ["an unknown ?skin=", "?skin=nosuchskin", {}, DEFAULT_SKIN, DEFAULT_MODE, false],
+    ["an unknown ?mode=", "?mode=nosuchmode", {}, DEFAULT_SKIN, "dark", true],
+    ["an unknown skin saved (light OS)", "", saved({ skin: "nosuchskin" }), DEFAULT_SKIN, DEFAULT_MODE, false],
+    ["an unknown skin saved (dark OS)", "", saved({ skin: "nosuchskin" }), DEFAULT_SKIN, "dark", true],
+    ["an unknown skin with dark mode saved", "", saved({ skin: "nosuchskin", mode: "dark" }), DEFAULT_SKIN, "dark", false],
+    ["an unknown mode saved (dark OS)", "", saved({ mode: "nosuchmode" }), DEFAULT_SKIN, "dark", true],
+    ["no skin or mode saved with the view", "", saved({}), DEFAULT_SKIN, DEFAULT_MODE, false],
+    ["saved text that is not JSON", "", { [storeKey]: "{\"view\": " }, DEFAULT_SKIN, DEFAULT_MODE, false],
+    ["saved JSON of another shape", "", { [storeKey]: "{\"state\": 42, \"view\": [\"x\"]}" }, DEFAULT_SKIN, DEFAULT_MODE, false],
+    ["storage that refuses to be read", "", "refuses", DEFAULT_SKIN, DEFAULT_MODE, false],
+    ["no storage at all", "", "none", DEFAULT_SKIN, "dark", true]
   ];
   if (one !== undefined) {
     cases.push(
-      [`?now=1&skin=${one}`, `?now=1&skin=${one}`, {}, one],
-      [`${one} saved`, "", saved(one), one],
-      [`an unknown ?skin= with ${one} saved`, "?skin=nosuchskin", saved(one), one],
-      [`${one} saved in another storage entry`, "", saved(one, `${storeKey}-not`), DEFAULT_SKIN],
-      [`?skin=${one} with storage that refuses to be read`, `?skin=${one}`, "refuses", one],
-      [`?skin=${one} with no storage at all`, `?skin=${one}`, "none", one]
+      [`?now=1&skin=${one}&mode=dark`, `?now=1&skin=${one}&mode=dark`, {}, one, "dark", false],
+      [`${one} + dark saved (light OS)`, "", saved({ skin: one, mode: "dark" }), one, "dark", false],
+      [`${one} + light saved (dark OS)`, "", saved({ skin: one, mode: "light" }), one, "light", true],
+      [`?mode=light over ${one} + dark saved`, "?mode=light", saved({ skin: one, mode: "dark" }), one, "light", false],
+      [`an unknown ?skin= with ${one} + dark saved`, "?skin=nosuchskin", saved({ skin: one, mode: "dark" }), one, "dark", false],
+      [`${one} saved in another storage entry`, "", saved({ skin: one, mode: "dark" }, `${storeKey}-not`), DEFAULT_SKIN, DEFAULT_MODE, false],
+      [`?skin=${one}&mode=dark with storage that refuses`, `?skin=${one}&mode=dark`, "refuses", one, "dark", false],
+      [`?skin=${one}&mode=light with no storage`, `?skin=${one}&mode=light`, "none", one, "light", true]
     );
   }
-  if (two !== undefined) cases.push([`?skin=${two} with ${one} saved`, `?skin=${two}`, saved(one), two]);
-  const allCases = [
-    ...cases.map((entry) => [...entry, false]),
-    ["a first visit in system dark mode", "", {}, DEFAULT_DARK_SKIN, true],
-    ["an unknown skin saved in system dark mode", "", saved("nosuchskin"), DEFAULT_DARK_SKIN, true],
-    [`?skin=${DEFAULT_SKIN} in system dark mode`, `?skin=${DEFAULT_SKIN}`, {}, DEFAULT_SKIN, true],
-    [`${DEFAULT_SKIN} saved in system dark mode`, "", saved(DEFAULT_SKIN), DEFAULT_SKIN, true]
-  ];
-  for (const [label, search, storage, want, dark] of allCases) {
+  if (two !== undefined) {
+    cases.push([`?skin=${two} with ${one} + dark saved`, `?skin=${two}`, saved({ skin: one, mode: "dark" }), two, "dark", false]);
+  }
+  for (const [label, search, storage, wantSkin, wantMode, dark] of cases) {
     const dataset = {};
     const context = { URLSearchParams, location: { search }, document: { documentElement: { dataset } } };
     // A browser can refuse storage to a page (some do to local files), or a page can have none.
@@ -1202,7 +1317,9 @@ function pickerProblems(script, storeKey) {
       problems.push(`the script that picks the skin throws on ${label}: ${error?.name ?? "Error"}: ${error?.message ?? error}`);
       continue;
     }
-    if (dataset.skin !== want) problems.push(`the script that picks the skin puts ${json(dataset.skin)} on the page on ${label}, not ${want}`);
+    if (dataset.skin !== wantSkin || dataset.mode !== wantMode) {
+      problems.push(`the script that picks the skin puts (${json(dataset.skin)}, ${json(dataset.mode)}) on the page on ${label}, not (${wantSkin}, ${wantMode})`);
+    }
   }
   return problems;
 }
@@ -1212,7 +1329,9 @@ function builtPageProblems(html, builderText, sheets, storeKey) {
   const problems = [];
   const ids = pageSkins.map((skin) => skin.id);
   const root = /<html\b[^>]*>/i.exec(html)?.[0] ?? null;
-  if (!root?.includes(` data-skin="${DEFAULT_SKIN}"`)) problems.push(`the page's root element is ${json(root)}, without data-skin="${DEFAULT_SKIN}", the look it is built in`);
+  if (!root?.includes(` data-skin="${DEFAULT_SKIN}"`) || !root?.includes(` data-mode="${DEFAULT_MODE}"`)) {
+    problems.push(`the page's root element is ${json(root)}, without data-skin="${DEFAULT_SKIN}" and data-mode="${DEFAULT_MODE}"`);
+  }
   const header = /<header class="top">([\s\S]*?)<\/header>/.exec(html)?.[1] ?? null;
   const select = /<select id="skin">([\s\S]*?)<\/select>/.exec(html);
   if (!select) problems.push('the page has no <select id="skin"> to pick a skin from');
@@ -1253,7 +1372,7 @@ function builtPageProblems(html, builderText, sheets, storeKey) {
   return problems;
 }
 
-/** Invariant 10: the list, every skin's file (the default's in src/builder.css), their contrast, and the built page. */
+/** Invariant 10: the list, every skin's light & dark palettes, their contrast, and the built page. */
 function checkSkins() {
   const report = (problem) => fail(INV.skins, problem);
   for (const problem of skinListProblems()) report(problem);
@@ -1263,7 +1382,7 @@ function checkSkins() {
   const wanted = list.filter((skin) => skin.id !== ROOT_SKIN).map((skin) => `${skin.id}.css`);
   const present = fs.existsSync(path.join(SRC, "skins")) ? fs.readdirSync(path.join(SRC, "skins")).filter((name) => !name.startsWith(".")) : [];
   for (const name of present.filter((entry) => !wanted.includes(entry))) {
-    report(`src/skins/${name} is no skin that src/skins.js lists${name === `${ROOT_SKIN}.css` ? ` (${ROOT_SKIN} is the :root block of src/builder.css)` : ""}`);
+    report(`src/skins/${name} is no skin that src/skins.js lists${name === `${ROOT_SKIN}.css` ? ` (${ROOT_SKIN} is in src/builder.css)` : ""}`);
   }
   const builderText = fs.readFileSync(path.join(SRC, "builder.css"), "utf8");
   const sheets = [];
@@ -1271,7 +1390,9 @@ function checkSkins() {
     if (skin.id === ROOT_SKIN) {
       const { problems, colours } = defaultLookProblems(builderText, skin);
       for (const problem of problems) report(`src/builder.css (the skin ${skin.id}): ${problem}`);
-      for (const problem of contrastProblems(colours, skin.scheme)) report(`src/builder.css (the skin ${skin.id}): ${problem}`);
+      for (const mode of MODES) {
+        for (const problem of contrastProblems(colours[mode], mode)) report(`src/builder.css (the skin ${skin.id}, ${mode}): ${problem}`);
+      }
       continue;
     }
     const file = path.join(SRC, "skins", `${skin.id}.css`);
@@ -1283,7 +1404,9 @@ function checkSkins() {
     sheets.push({ id: skin.id, text });
     const { problems, colours } = skinFileProblems(skin, text);
     for (const problem of problems) report(`src/skins/${skin.id}.css: ${problem}`);
-    for (const problem of contrastProblems(colours, skin.scheme)) report(`src/skins/${skin.id}.css: ${problem}`);
+    for (const mode of MODES) {
+      for (const problem of contrastProblems(colours[mode], mode)) report(`src/skins/${skin.id}.css (${mode}): ${problem}`);
+    }
   }
   // The page as the build makes it.
   const store = /^const STORE = ("[^"\\\n]+");/m.exec(fs.readFileSync(path.join(SRC, "app.js"), "utf8"))?.[1];

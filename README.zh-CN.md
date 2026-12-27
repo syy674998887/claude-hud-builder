@@ -2,14 +2,14 @@
 
 [English](./README.md) | 简体中文
 
-[claude-hud](https://github.com/jarrodwatts/claude-hud) 是 Claude Code 的状态栏插件。这个项目生成一个单文件网页，用来可视化地配置它：点选标签、调整选项、拖动排版、切换界面语言（中文 / EN）和页面风格，预览由插件自己的渲染代码实时画出，最后一键复制或下载精简版 `config.json`（也可切换为 `/hud` 差量清单）。
+[claude-hud](https://github.com/jarrodwatts/claude-hud) 是 Claude Code 的状态栏插件。这个项目生成一个单文件网页，用来可视化地配置它：点选标签、调整选项、编排行序与主信息栏、切换界面语言（中文 / EN）和 **4 套页面风格**（各自带独立浅色/深色模式），预览由插件自己的渲染代码实时画出，最后一键复制或下载精简版 `config.json`（也可切换为 `/hud` 差量清单）。
 
 网页里的选项来自 claude-hud 自己的设置说明（schema），所以插件出了新版本，这里大多不用手改就能跟上。
 
 ## 用法
 
-1. **选择起点**：默认从插件默认设置开始（本地构建版从你本机的 `config.json` 开始）；也可以点「清空重来」从空白搭起，或点「导入我的 config.json」选择本地文件 / 拖入文件 / 粘贴内容作为基准。
-2. **自定义 HUD**：在「标签」里增减要显示的内容，点已选中的标签在右侧调整细节，在「排版」里拖动块来合并或拆分行，在「整体」里调整布局、语言、颜色和进度条字符。
+1. **选择起点**：在预览区上方选择起点——默认从插件默认设置开始（本地构建版从你本机的 `config.json` 开始），也可点「清空重来」从空白搭起，或点「导入我的 config.json」选择/拖入本地文件或粘贴 JSON。
+2. **自定义与实时模拟**：通过预览栏的实时滑条（上下文 %、5h 用量 %、终端宽度，以及展开「更多参数」调节模型、推理强度、7 天用量、5h 已过时间、Git/jj 分支与 Worktree、缓存、内存、活跃度）实时检验预警阈值；在「标签」增减内容、右侧微调细节、在「排版」用每行左侧 `↑ / ↓` 调换整行顺序并用拖拽做行内互换或跨行合并，在「整体」调整全局布局、内置终端色名或自定义 `#rrggbb` / `0–255` 色值。
 3. **导出使用**：
    - **`config.json`（推荐）**：底部托盘默认输出相对插件官方默认值的精简 `config.json`，可一键「复制 config.json」或「下载 config.json」，保存到 `~/.claude/plugins/claude-hud/config.json` 即可生效。
    - **差量清单（贴给 `/hud`）**：展开底部托盘切换到「差量清单（贴给 /hud）」，复制后在 Claude Code 中输入 `/hud` 并粘贴发送。
@@ -35,13 +35,13 @@ node build.mjs
 
 它会自动找到已安装的插件和你保存的设置（`~/.claude/plugins/claude-hud/config.json`），在项目文件夹里生成 `claude-hud-builder.html`。用浏览器打开这个文件就能用，不需要联网。
 
-也可以指定插件文件夹、设置文件和输出文件：`node build.mjs <claude-hud 文件夹> <config.json> <输出.html>`，或传 `--hosted` 构建面向公网的 `site/index.html`；也可用环境变量 `CLAUDE_HUD_DIR` 指定插件文件夹。
+也可以显式指定路径（`node build.mjs --plugin DIR --config FILE --out FILE`，或位置参数 `node build.mjs <claude-hud 文件夹> <config.json> <输出.html>`）、设置环境变量 `CLAUDE_HUD_DIR`，或传 `--hosted` 构建面向公网的 `site/index.html`。
 
 ## 页面风格
 
-页面风格只换网页本身的样子：底色、字体、边框、圆角、阴影。它不动 HUD：预览里终端的颜色、字体都不变，导出的配置也一个字不差。右上角的「页面风格」提供 8 套风格（纸面、夜间、留白、命令行、粗野、玻璃、奶油、复古），并配有一键 `☾ 深色 / ☀ 浅色` 切换按钮；首次访问自动跟随系统深浅色模式（浅色用「纸面」，深色用「夜间」），手动选择后记在浏览器里，网址加 `?skin=<id>`（如 `?skin=night`）只对本次访问生效。
+页面风格只换网页本身的样子：底色、字体、边框、圆角、阴影与微动效。它不动 HUD：预览里终端的颜色、字体都不变，导出的配置也一个字不差。右上角的「页面风格」提供 4 套特色风格（纸面、命令行、液态玻璃、复古），且**每套风格各自都有对应的浅色与深色模式**。点击 `☾ 深色 / ☀ 浅色` 只切换明暗而不改当前风格，切换风格时也会保持当前的深浅色状态。首次访问默认使用「纸面」并自动跟随系统深浅色模式，手动选择后分别记在浏览器里，网址加 `?skin=<id>` 与 `?mode=light|dark` 可仅对本次访问生效。所有皮肤动效均遵循系统 `prefers-reduced-motion: reduce`。
 
-列表在 `src/skins.js`，每个风格对应 `src/skins/<id>.css`（默认风格 `ROOT_SKIN` 定义在 `src/builder.css` 的 `:root` 中）。新增风格需遵循对比度、作用域隔离和不触碰 HUD 样式的规则，由 `build.mjs`、`test/invariants.test.mjs`（第 10 组）和 `test/browser.test.mjs`（第 13 组）自动校验。
+列表在 `src/skins.js`，每个风格对应 `src/skins/<id>.css`（默认风格 `ROOT_SKIN` 的浅色与深色定义在 `src/builder.css` 中）。新增风格需为浅色、深色双模式同时满足对比度、作用域隔离和不触碰 HUD 样式的规则，由 `build.mjs`、`test/invariants.test.mjs`（第 10 组）和 `test/browser.test.mjs`（第 13 组）自动校验。
 
 ## 运行测试
 

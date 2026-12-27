@@ -388,6 +388,20 @@ export function createModel({ base, allKeys, catalog, check, rawConfig, merge })
     sync(state);
   }
 
+  function moveRow(state, visibleIndex, delta) {
+    if (delta !== -1 && delta !== 1) return;
+    const active = activeBlocks(state);
+    const visIndices = [];
+    for (let i = 0; i < state.rows.length; i += 1) {
+      if (state.rows[i].some((id) => active.has(id))) visIndices.push(i);
+    }
+    const from = visIndices[visibleIndex];
+    const to = visIndices[visibleIndex + delta];
+    if (from === undefined || to === undefined) return;
+    [state.rows[from], state.rows[to]] = [state.rows[to], state.rows[from]];
+    sync(state);
+  }
+
   function moveSegment(state, segmentId, beforeId) {
     if (segmentId === beforeId || !state.segments.includes(segmentId)) return;
     const order = state.segments.filter((id) => id !== segmentId);
@@ -624,6 +638,6 @@ export function createModel({ base, allKeys, catalog, check, rawConfig, merge })
 
   return {
     catalog, get, isOn, place, tagById, addTag, removeTag, setOption, activeBlocks, visibleRows, tail, activeSegments, segmentActive,
-    moveBlock, moveSegment, toggleRightAlign, flat, raw, diff, minimalEntries, minimalConfig, empty, fromCurrent, adopt, expanded
+    moveBlock, moveRow, moveSegment, toggleRightAlign, flat, raw, diff, minimalEntries, minimalConfig, empty, fromCurrent, adopt, expanded
   };
 }

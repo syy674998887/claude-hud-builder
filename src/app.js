@@ -7,12 +7,12 @@ import { getUsageFromStdin, isContextUnreported } from "hud/stdin.ts";
 import { ansiToHtml, escapeHtml, xterm256 } from "./ansi.js";
 import { buildCatalog, holds } from "./catalog.js";
 import {
-  detectUiLang, EN, listWords, tBarChar, tBlock, tColorName, tColorRole, tGroup, tOption, tScenario, tSegment, tSkin, tTag,
+  detectUiLang, EN, listWords, tBarChar, tBlock, tColorName, tColorRole, tGroup, tOption, tSegment, tSkin, tTag,
   UI, UI_LANGS
 } from "./i18n.js";
 import { createModel, getPath, sanitizeImport, setPath } from "./model.js";
-import { makeDemo, renderHud, SCENARIOS } from "./sim.js";
-import { DEFAULT_DARK_SKIN, DEFAULT_SKIN, skins } from "./skins.js";
+import { makeDemo, renderHud, scenarioValues, simPatch } from "./sim.js";
+import { DEFAULT_MODE, DEFAULT_SKIN, MODES, skins } from "./skins.js";
 
 // configProblems is read through the namespace: an older claude-hud without it still loads the page.
 const { checkValue, mergeConfig } = hudConfig;
@@ -27,6 +27,8 @@ const now = Number.isFinite(pinned) && pinned > 0 ? pinned : Date.now();
 const demo = makeDemo(now);
 // The work in progress. Builds of the page come and go (the hosted one daily), so it is read back through model.adopt.
 const STORE = "claude-hud-builder-v1";
+const DEFAULT_WIDTH = 140;
+const MAX_WIDTH = Math.max(240, boot.columns || 240);
 // A sanitized config.json the visitor imported. It stays in this browser.
 const PASTED = "claude-hud-builder-config";
 const PASTE_LIMIT = 64 * 1024; // claude-hud itself ignores a bigger config.json
@@ -41,13 +43,12 @@ const TAIL = catalog.blocks.filter((block) => block.tail).map((block) => block.i
 // key, the custom text sits at the end of the first line and the board shows no file-list row.
 const FIXED_AT_START = { key: "display.customLinePosition", is: "first" };
 const FILE_LIST_KEY = "gitStatus.showFileStats";
-// The page's own looks (页面风格). A skin restyles the page around the HUD and nothing else.
+// The page's own looks (页面风格) and colour mode (浅色 / 深色): independent dimensions that restyle the page chrome only.
 const SKIN_BY_ID = new Map(skins.map((skin) => [skin.id, skin]));
 const isSkin = (id) => SKIN_BY_ID.has(id);
-const isDarkSkin = (id) => SKIN_BY_ID.get(id)?.scheme === "dark";
+const isMode = (mode) => MODES.includes(mode);
 const darkMedia = matchMedia("(prefers-color-scheme: dark)");
-const systemDefaultSkin = () => (darkMedia.matches ? DEFAULT_DARK_SKIN : DEFAULT_SKIN);
-const lastSkinByScheme = { light: DEFAULT_SKIN, dark: DEFAULT_DARK_SKIN };
+const systemDefaultMode = () => (darkMedia.matches ? "dark" : DEFAULT_MODE);
 const isLang = (lang) => UI_LANGS.includes(lang);
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -104,14 +105,35 @@ const segmentTitle = (id) => {
 
 // ---------- preview ----------
 
-const scenario = () => tScenario(SCENARIOS.find((entry) => entry.id === view.scenario) ?? SCENARIOS[0], lang());
+const SIM_DEFAULTS = scenarioValues(demo, null, now);
+const SIM_FIELDS = [
+  { id: "sim-ctx", key: "contextPct", label: "simContext", kind: "range", fmt: (v) => `${v}%` },
+  { id: "sim-u5", key: "usage5h", label: "simUsage5h", kind: "range", fmt: (v) => `${v}%` },
+  { id: "sim-u7", key: "usage7d", label: "simUsage7d", kind: "range", fmt: (v) => `${v}%` },
+  { id: "sim-elapsed", key: "usage5hElapsed", label: "simElapsed", kind: "range", fmt: (v, ui) => ui.simElapsedVal(v) },
+  { id: "sim-cache", key: "cacheHitPct", label: "simCacheHit", kind: "range", fmt: (v) => `${v}%` },
+  { id: "sim-mem", key: "memoryPct", label: "simMemory", kind: "range", fmt: (v) => `${v}%` },
+  { id: "sim-ahead", key: "ahead", label: "simAhead", kind: "range" },
+  { id: "sim-behind", key: "behind", label: "simBehind", kind: "range" },
+  { id: "sim-comp", key: "compactions", label: "simCompactions", kind: "range" },
+  { id: "sim-agents", key: "agents", label: "simAgents", kind: "range" },
+  { id: "sim-wf", key: "workflows", label: "simWorkflows", kind: "range" },
+  { id: "sim-model", key: "modelName", label: "simModel", kind: "select" },
+  { id: "sim-effort", key: "effort", label: "simEffort", kind: "select" },
+  { id: "sim-branch", key: "branch", label: "simBranch", kind: "text" },
+  { id: "sim-vcs", key: "vcs", label: "simVcs", kind: "select" },
+  { id: "sim-worktree", key: "worktree", label: "simWorktree", kind: "check" },
+  { id: "sim-dirty", key: "dirty", label: "simDirty", kind: "check" },
+  { id: "sim-active", key: "active", label: "simActive", kind: "check" }
+];
+const SIM_BY_ID = new Map(SIM_FIELDS.map((field) => [field.id, field]));
 
 function draw() {
   const preview = $("#preview");
   let lines;
   let shown;
   try {
-    lines = renderHud(hud, model.raw(state), { demo, patch: scenario().patch(now), width: view.width, now });
+    lines = renderHud(hud, model.raw(state), { demo, patch: simPatch(demo, view.sim, now), width: view.width, now });
     // Inside the try too: output the page cannot draw must not stop the rest of the page from updating.
     shown = lines.map((line) => `<span class="ln">${ansiToHtml(line)}</span>`).join("");
   } catch (error) {
@@ -153,15 +175,12 @@ function paintChrome() {
   paintModeButton();
   $("#page-lede").textContent = ui.lede(boot.version);
   $("#stage").setAttribute("aria-label", ui.stageAria);
-  $("#scenario-label").textContent = ui.scenarioLabel;
-  $("#scenarios").innerHTML = SCENARIOS.map((entry) =>
-    `<button type="button" data-scenario="${escapeHtml(entry.id)}">${escapeHtml(tScenario(entry, uiLang).title)}</button>`
-  ).join("");
-  $("#width-label").textContent = ui.widthLabel;
-  for (const option of $$("#width option")) {
-    const w = Number(option.value);
-    option.textContent = ui.widthCols(w, w === boot.columns);
-  }
+  const simOpen = !$("#sim-panel").hidden;
+  $("#sim-toggle").textContent = simOpen ? ui.simToggleOpen : ui.simToggle;
+  $("#sim-panel").setAttribute("aria-label", ui.simPanelAria);
+  for (const field of SIM_FIELDS) $(`#${field.id}-label`).textContent = ui[field.label];
+  $("#sim-width-label").textContent = ui.simWidth;
+  $("#sim-reset").textContent = ui.simReset;
   $("#theme-label").textContent = ui.themeLabel;
   for (const button of $$("#term-theme [data-theme]")) {
     button.textContent = button.dataset.theme === "dark" ? ui.themeDark : ui.themeLight;
@@ -211,11 +230,13 @@ function tagHtml(rawTag) {
 
 function paintPalette() {
   const uiLang = lang();
+  const ui = t();
   $("#palette-body").innerHTML = catalog.groups.map((group) => {
     const tags = catalog.tags.filter((tag) => tag.group === group.id);
+    const hint = group.id === "line1" ? `<p class="group-hint">${escapeHtml(ui.groupLine1Hint)}</p>` : "";
     return tags.length === 0 ? "" : `
 <div class="tag-group">
-<h3>${escapeHtml(tGroup(group, uiLang))}</h3>
+<h3>${escapeHtml(tGroup(group, uiLang))}</h3>${hint}
 <div class="tags">${tags.map(tagHtml).join("")}</div>
 </div>`;
   }).join("");
@@ -249,7 +270,7 @@ function projectBlockHtml() {
 function blockHtml(blockId) {
   const ui = t();
   if (blockId === FIRST_LINE) {
-    return `<div class="block block-line1" draggable="true" data-block="${escapeHtml(FIRST_LINE)}" aria-label="${escapeHtml(ui.boardLine1DragAria)}"><span class="grip" aria-hidden="true">⋮⋮</span><span class="pieces">${projectBlockHtml()}</span></div>`;
+    return `<div class="block block-line1" draggable="true" data-block="${escapeHtml(FIRST_LINE)}" aria-label="${escapeHtml(ui.boardLine1DragAria)}"><span class="grip" aria-hidden="true">⋮⋮</span><span class="block-label">${escapeHtml(ui.boardMainBadge)}</span><span class="pieces">${projectBlockHtml()}</span></div>`;
   }
   const members = tagsIn((spot) => spot.block === blockId);
   const right = state.rightAlign.includes(blockId)
@@ -265,7 +286,7 @@ function paintBoard() {
   if (!model.expanded(state)) {
     const pieces = projectBlockHtml();
     board.innerHTML = `<p class="hint">${escapeHtml(ui.compactBoardHint)}</p>
-<div class="rows"><div class="row"><span class="row-n">${escapeHtml(ui.boardRow1)}</span><div class="row-cells"><div class="block block-line1"><span class="pieces">${pieces || `<span class="none">${escapeHtml(ui.boardEmptyLine1)}</span>`}</span></div></div></div></div>`;
+<div class="rows"><div class="row"><div class="row-meta"><span class="row-n">${escapeHtml(ui.boardRow1)}</span></div><div class="row-cells"><div class="block block-line1"><span class="pieces">${pieces || `<span class="none">${escapeHtml(ui.boardEmptyLine1)}</span>`}</span></div></div></div></div>`;
     return;
   }
   const rows = model.visibleRows(state);
@@ -276,15 +297,15 @@ function paintBoard() {
   }
   const gap = (attr) => `<div class="gap" ${attr} aria-hidden="true"></div>`;
   const rowsHtml = rows.map((row, index) => `${gap(`data-gap-before="${escapeHtml(row[0])}"`)}
-<div class="row" data-row-last="${escapeHtml(row.at(-1))}"><span class="row-n">${escapeHtml(ui.boardRowN(index + 1))}</span><div class="row-cells">${row.map(blockHtml).join("")}</div></div>`).join("");
+<div class="row" data-row-last="${escapeHtml(row.at(-1))}"><div class="row-meta"><span class="row-n">${escapeHtml(ui.boardRowN(index + 1))}</span><span class="row-move"><button type="button" class="row-btn" data-move-row="${index}" data-dir="-1" aria-label="${escapeHtml(ui.rowMoveUp(index + 1))}" ${index === 0 ? "disabled" : ""}>↑</button><button type="button" class="row-btn" data-move-row="${index}" data-dir="1" aria-label="${escapeHtml(ui.rowMoveDown(index + 1))}" ${index === rows.length - 1 ? "disabled" : ""}>↓</button></span></div><div class="row-cells">${row.map(blockHtml).join("")}</div></div>`).join("");
   const fileListTag = catalog.owner[FILE_LIST_KEY]?.tag;
   const filesRow = fileListTag !== undefined && model.isOn(state, fileListTag) && model.get(state, FILE_LIST_KEY) === true
-    ? `<div class="row row-fixed"><span class="row-n">${escapeHtml(ui.boardFixed)}</span><div class="row-cells"><span class="fixed-note">${escapeHtml(ui.boardFilesNote)}</span></div></div>`
+    ? `<div class="row row-fixed"><div class="row-meta"><span class="row-n">${escapeHtml(ui.boardFixed)}</span></div><div class="row-cells"><span class="fixed-note">${escapeHtml(ui.boardFilesNote)}</span></div></div>`
     : "";
   const tailNote = tail.length > 0
     ? ui.boardTailNoteHas(tail.length)
     : ui.boardTailNoteEmpty(listWords(TAIL.map(blockTitle), uiLang));
-  const tailRow = `<div class="row row-tail" data-tail="1"><span class="row-n">${escapeHtml(ui.boardTail)}</span><div class="row-cells">${tail.map(blockHtml).join("")}<span class="fixed-note">${escapeHtml(tailNote)}</span></div></div>`;
+  const tailRow = `<div class="row row-tail" data-tail="1"><div class="row-meta"><span class="row-n">${escapeHtml(ui.boardTail)}</span></div><div class="row-cells">${tail.map(blockHtml).join("")}<span class="fixed-note">${escapeHtml(tailNote)}</span></div></div>`;
   const showTail = tail.length > 0 || TAIL.some((id) => model.activeBlocks(state).has(id));
   board.innerHTML = `<div class="rows">${rowsHtml}${rows.length > 0 ? gap('data-gap-end="1"') : ""}${filesRow}${showTail ? tailRow : ""}</div>`;
 }
@@ -318,11 +339,17 @@ function swatchesHtml(key, label) {
     .map(([choice, name]) => [choice, tColorName(choice, name, uiLang)]);
   // A value from the config that no swatch shows still gets one, so "现在" and the selection stay visible.
   for (const extra of [current, value]) {
-    if (extra !== undefined && !isHex(extra) && !choices.some(([choice]) => same(choice, extra))) choices.push([extra, String(extra)]);
+    if (extra !== undefined && !isHex(extra) && (typeof extra !== "number" || extra === current) && !choices.some(([choice]) => same(choice, extra))) {
+      choices.push([extra, String(extra)]);
+    }
   }
-  const custom = isHex(value);
+  const hasSwatch = choices.some(([choice]) => same(choice, value));
+  const customHex = isHex(value);
+  const customNum = typeof value === "number" && !hasSwatch;
+  const customText = customHex || customNum ? String(value) : "";
+  const pickerVal = (customHex ? value : isHex(current) ? current : "#7aa2f7").toLowerCase();
   return `<div class="swatches">${choices.map(([choice, name]) =>
-    `<button type="button" class="sw" data-key="${attr(key)}" data-value="${attr(JSON.stringify(choice))}" aria-pressed="${same(choice, value)}" title="${attr(String(choice))}"><i style="background:${attr(cssColor(choice))};opacity:${choice === "dim" ? 0.55 : 1}"></i>${escapeHtml(name)}${nowMark(choice, current)}</button>`).join("")}<label class="sw sw-hex${custom ? " on" : ""}">${escapeHtml(ui.colorCustom)}${isHex(current) ? `<i class="now">${escapeHtml(baseWord())}</i>` : ""}<input type="color" data-key="${attr(key)}" data-kind="color" value="${attr((custom ? value : isHex(current) ? current : "#7aa2f7").toLowerCase())}" aria-label="${attr(ui.colorCustomAria(label))}"></label></div>`;
+    `<button type="button" class="sw" data-key="${attr(key)}" data-value="${attr(JSON.stringify(choice))}" aria-pressed="${same(choice, value)}" title="${attr(String(choice))}"><i style="background:${attr(cssColor(choice))};opacity:${choice === "dim" ? 0.55 : 1}"></i>${escapeHtml(name)}${nowMark(choice, current)}</button>`).join("")}<label class="sw sw-hex${customHex ? " on" : ""}">${escapeHtml(ui.colorCustom)}${isHex(current) ? `<i class="now">${escapeHtml(baseWord())}</i>` : ""}<input type="color" data-key="${attr(key)}" data-kind="color" value="${attr(pickerVal)}" aria-label="${attr(ui.colorCustomAria(label))}"></label><input type="text" class="sw-hex-text${customNum ? " on" : ""}" data-key="${attr(key)}" data-kind="color-text" value="${attr(customText)}" placeholder="${attr(ui.colorCodePlaceholder)}" aria-label="${attr(ui.colorCodeAria(label))}" autocomplete="off" spellcheck="false"></div>`;
 }
 
 function charsHtml(key, label, presets) {
@@ -403,9 +430,13 @@ function positionHtml(tag) {
   const rowIndex = rows.findIndex((row) => row.includes(spot.block));
   if (rowIndex < 0) return `<div class="option"><span class="option-title">${escapeHtml(ui.posTitle)}</span><p class="option-desc">${escapeHtml(ui.posTailDesc)}</p></div>`;
   const row = rows[rowIndex];
+  const colIndex = row.indexOf(spot.block);
   const alone = row.length === 1;
-  const canPin = row.indexOf(spot.block) > 0;
-  return `<div class="option"><span class="option-title">${escapeHtml(ui.posTitle)}</span><div class="choices">
+  const canPin = colIndex > 0;
+  const horizontal = alone ? "" : `
+<button type="button" class="choice" data-move-block="left" ${colIndex === 0 ? "disabled" : ""}>${escapeHtml(ui.posMoveLeft)}</button>
+<button type="button" class="choice" data-move-block="right" ${colIndex === row.length - 1 ? "disabled" : ""}>${escapeHtml(ui.posMoveRight)}</button>`;
+  return `<div class="option"><span class="option-title">${escapeHtml(ui.posTitle)}</span><div class="choices">${horizontal}
 <button type="button" class="choice" data-move-block="up" ${rowIndex === 0 && alone ? "disabled" : ""}>${escapeHtml(ui.posUp)}</button>
 <button type="button" class="choice" data-move-block="down" ${rowIndex === rows.length - 1 && alone ? "disabled" : ""}>${escapeHtml(ui.posDown)}</button>
 <button type="button" class="choice" data-move-block="join" ${rowIndex === 0 ? "disabled" : ""}>${escapeHtml(ui.posJoin)}</button>
@@ -438,7 +469,7 @@ function paintWhole() {
   const roles = catalog.colorRoles.map((rawRole) => {
     const role = tColorRole(rawRole, uiLang, schemaDescOf.get(rawRole.key));
     return `<div class="role"><div class="role-name">${titleHtml(role)}${role.desc ? `<span${descLang(rawRole)}>${escapeHtml(role.desc)}</span>` : ""}</div>
-${swatchesHtml(role.key, role.title)}</div>`;
+${swatchesHtml(role.key, role.title)}${problemSlot}</div>`;
   }).join("");
   const bars = catalog.barChars.map((rawBar) => {
     const bar = tBarChar(rawBar, uiLang);
@@ -447,7 +478,7 @@ ${charsHtml(bar.key, bar.title, bar.choices ?? [])}${problemSlot}</div>`;
   }).join("");
   const colours = roles || bars ? `<h3 class="sub">${escapeHtml(ui.colorsTitle)}</h3>
 <p class="hint">${escapeHtml(ui.colorsHint)}</p>
-${roles}${bars}` : "";
+${roles ? `<div class="color-roles">${roles}</div>` : ""}${bars ? `<div class="bar-roles">${bars}</div>` : ""}` : "";
   const unsorted = catalog.unsorted.length > 0 ? `<h3 class="sub">${escapeHtml(ui.unsortedTitle)}</h3>
 <p class="hint">${escapeHtml(ui.unsortedHint)}</p>
 <div class="unsorted" id="unsorted-body">${visibleOptions(catalog.unsorted).map(controlHtml).join("")}</div>` : "";
@@ -455,7 +486,7 @@ ${roles}${bars}` : "";
   const filesHint = files.length > 0
     ? `<p class="hint files">${ui.filesHint(files.length, listWords(files, uiLang, " "))}</p>`
     : "";
-  $("#whole-body").innerHTML = `${globals}
+  $("#whole-body").innerHTML = `<div class="whole-globals">${globals}</div>
 ${colours}
 ${unsorted}
 ${filesHint}`;
@@ -644,6 +675,21 @@ function clearImport() {
 
 // ---------- everything together ----------
 
+function syncSimControls(v) {
+  const ui = t();
+  const active = document.activeElement;
+  for (const field of SIM_FIELDS) {
+    const el = $(`#${field.id}`);
+    const val = v[field.key];
+    if (field.kind === "check") el.checked = val;
+    else if (field.kind !== "text" || active !== el) el.value = String(val);
+    if (field.kind === "range") $(`#${field.id}-val`).textContent = field.fmt ? field.fmt(val, ui) : String(val);
+  }
+  $("#sim-width").value = String(view.width);
+  $("#sim-width-val").textContent = ui.simWidthVal(view.width, !boot.hosted && view.width === boot.columns);
+  $("#sim-reset").disabled = view.sim === null && view.width === DEFAULT_WIDTH;
+}
+
 function paint({ detail = true, whole = true, chrome = true } = {}) {
   if (chrome) paintChrome();
   draw();
@@ -652,11 +698,11 @@ function paint({ detail = true, whole = true, chrome = true } = {}) {
   if (detail) paintDetail();
   if (whole) paintWhole();
   paintTray();
-  for (const button of $$("#scenarios button")) button.setAttribute("aria-pressed", String(button.dataset.scenario === view.scenario));
-  $("#scenario-note").textContent = scenario().note;
+  const simValues = scenarioValues(demo, view.sim, now);
+  $("#scenario-note").textContent = t().simSummary(simValues);
   for (const button of $$("#term-theme button")) button.setAttribute("aria-pressed", String(button.dataset.theme === view.theme));
   document.body.dataset.term = view.theme;
-  $("#width").value = String(view.width);
+  syncSimControls(simValues);
   stageHeight();
   save();
 }
@@ -714,24 +760,26 @@ function viewFrom(saved) {
   const urlLang = searchParams.get("lang");
   const defaultLang = isLang(urlLang) ? urlLang : detectUiLang();
   const fresh = {
-    scenario: SCENARIOS[0].id,
-    width: 140,
+    width: DEFAULT_WIDTH,
     theme: "dark",
     selected: null,
     notes: "",
     skin: null,
+    mode: null,
+    sim: null,
     uiLang: defaultLang,
     trayTab: "json"
   };
   if (!isObject(saved)) return fresh;
-  const widths = $$("#width option").map((option) => Number(option.value));
+  const validWidth = typeof saved.width === "number" && Number.isFinite(saved.width) && saved.width >= 50 && saved.width <= MAX_WIDTH;
   return {
-    scenario: SCENARIOS.some((entry) => entry.id === saved.scenario) ? saved.scenario : fresh.scenario,
-    width: widths.includes(saved.width) ? saved.width : fresh.width,
+    width: validWidth ? Math.round(saved.width) : fresh.width,
     theme: saved.theme === "light" ? "light" : "dark",
     selected: typeof saved.selected === "string" && model.tagById.has(saved.selected) ? saved.selected : null,
     notes: typeof saved.notes === "string" ? saved.notes : "",
     skin: isSkin(saved.skin) ? saved.skin : null,
+    mode: isMode(saved.mode) ? saved.mode : null,
+    sim: isObject(saved.sim) && Object.keys(saved.sim).length > 0 ? saved.sim : null,
     uiLang: isLang(urlLang) ? urlLang : (isLang(saved.uiLang) ? saved.uiLang : defaultLang),
     trayTab: saved.trayTab === "diff" ? "diff" : "json"
   };
@@ -792,6 +840,12 @@ document.addEventListener("click", (event) => {
     paint({ chrome: false });
     return;
   }
+  const moveRow = event.target.closest("[data-move-row]");
+  if (moveRow) {
+    model.moveRow(state, Number(moveRow.dataset.moveRow), Number(moveRow.dataset.dir));
+    paint({ chrome: false });
+    return;
+  }
   const moveSeg = event.target.closest("[data-move-seg]");
   if (moveSeg && view.selected) {
     const segmentId = model.place(state, model.tagById.get(view.selected)).segment;
@@ -808,8 +862,11 @@ document.addEventListener("click", (event) => {
     const rows = model.visibleRows(state);
     const rowIndex = rows.findIndex((row) => row.includes(blockId));
     const row = rows[rowIndex];
+    const colIndex = row.indexOf(blockId);
     const action = moveBlock.dataset.moveBlock;
-    if (action === "pin") model.toggleRightAlign(state, blockId);
+    if (action === "left" && colIndex > 0) model.moveBlock(state, blockId, { before: row[colIndex - 1] });
+    else if (action === "right" && colIndex < row.length - 1) model.moveBlock(state, blockId, { after: row[colIndex + 1] });
+    else if (action === "pin") model.toggleRightAlign(state, blockId);
     else if (action === "split") model.moveBlock(state, blockId, { rowAfter: row.find((id) => id !== blockId) });
     else if (action === "join") model.moveBlock(state, blockId, { after: rows[rowIndex - 1].at(-1) });
     else if (action === "up") {
@@ -850,6 +907,12 @@ function fieldValue(field) {
       return { problem: t().invalidJson };
     }
   }
+  if (kind === "color-text") {
+    const trimmed = field.value.trim();
+    if (trimmed === "") return null;
+    if (/^\d+$/.test(trimmed)) return { value: Number(trimmed) };
+    return { value: trimmed };
+  }
   if (kind === "char" && field.value === "") return null;
   return { value: field.value };
 }
@@ -864,7 +927,7 @@ document.addEventListener("input", (event) => {
   }
   const key = field.dataset?.key;
   const kind = field.dataset?.kind;
-  if (!key || !["number", "text", "list", "color", "char", "json"].includes(kind)) return;
+  if (!key || !["number", "text", "list", "color", "color-text", "char", "json"].includes(kind)) return;
   const read = fieldValue(field);
   if (!read) {
     showProblem(field, null);
@@ -876,7 +939,28 @@ document.addEventListener("input", (event) => {
   }
   const problem = trySet(key, read.value);
   showProblem(field, problem && t().rejectedValue(problem));
-  if (!problem) paint({ detail: false, whole: kind === "color", chrome: false });
+  if (!problem) {
+    if (kind === "color-text") {
+      const box = field.closest(".swatches");
+      if (box) {
+        const val = read.value;
+        const hex = isHex(val);
+        const picker = box.querySelector('input[type="color"]');
+        if (picker && hex) picker.value = val.toLowerCase();
+        box.querySelector(".sw-hex")?.classList.toggle("on", hex);
+        let matched = false;
+        for (const btn of $$(".sw[aria-pressed]", box)) {
+          const hit = same(JSON.parse(btn.dataset.value), val);
+          btn.setAttribute("aria-pressed", String(hit));
+          if (hit) matched = true;
+        }
+        field.classList.toggle("on", typeof val === "number" && !matched);
+      }
+      paint({ detail: false, whole: false, chrome: false });
+    } else {
+      paint({ detail: false, whole: kind === "color", chrome: false });
+    }
+  }
 });
 document.addEventListener("change", (event) => {
   const field = event.target;
@@ -888,19 +972,52 @@ document.addEventListener("change", (event) => {
     if (!field.checked) trySet(key, null);
     else if (start !== undefined) trySet(key, start);
     paint({ chrome: false });
-  } else if (["number", "text", "list", "char", "json"].includes(kind)) {
+  } else if (["number", "text", "list", "color-text", "char", "json"].includes(kind)) {
     if (!hasProblem(field)) paint({ chrome: false });
-  } else if (field.id === "width") {
-    view.width = Number(field.value);
-    paint({ detail: false, whole: false, chrome: false });
   }
 });
 
-$("#scenarios").addEventListener("click", (event) => {
-  const button = event.target.closest("[data-scenario]");
-  if (!button) return;
-  view.scenario = button.dataset.scenario;
+function showSimPanel(open) {
+  $("#sim-panel").hidden = !open;
+  $("#sim-toggle").setAttribute("aria-expanded", String(open));
+  $("#sim-toggle").textContent = open ? t().simToggleOpen : t().simToggle;
+  stageHeight();
+  requestAnimationFrame(stageHeight);
+}
+$("#sim-toggle").addEventListener("click", () => showSimPanel($("#sim-panel").hidden));
+$("#sim-reset").addEventListener("click", () => {
+  view.sim = null;
+  view.width = DEFAULT_WIDTH;
   paint({ detail: false, whole: false, chrome: false });
+});
+function updateSim(key, value) {
+  const next = { ...(view.sim ?? {}) };
+  if (value === SIM_DEFAULTS[key]) delete next[key];
+  else next[key] = value;
+  view.sim = Object.keys(next).length > 0 ? next : null;
+  paint({ detail: false, whole: false, chrome: false });
+}
+const stage = $("#stage");
+stage.addEventListener("input", (event) => {
+  const el = event.target;
+  if (el.id === "sim-width") {
+    view.width = Number(el.value);
+    paint({ detail: false, whole: false, chrome: false });
+    return;
+  }
+  const field = SIM_BY_ID.get(el.id);
+  if (field?.kind === "range") updateSim(field.key, Number(el.value));
+  else if (field?.kind === "text") updateSim(field.key, el.value.trim() || SIM_DEFAULTS[field.key]);
+});
+stage.addEventListener("change", (event) => {
+  const field = SIM_BY_ID.get(event.target.id);
+  if (field?.kind === "select") updateSim(field.key, event.target.value);
+  else if (field?.kind === "check") updateSim(field.key, event.target.checked);
+  else if (field?.kind === "text") {
+    const val = event.target.value.trim() || SIM_DEFAULTS[field.key];
+    event.target.value = val;
+    updateSim(field.key, val);
+  }
 });
 $("#term-theme").addEventListener("click", (event) => {
   const button = event.target.closest("[data-theme]");
@@ -962,10 +1079,10 @@ function forgetParam(name) {
   }
 }
 
-function paintModeButton(id = document.documentElement.dataset.skin) {
+function paintModeButton(mode = document.documentElement.dataset.mode) {
   const button = $("#mode-toggle");
   const ui = t();
-  const dark = isDarkSkin(id);
+  const dark = mode === "dark";
   button.textContent = dark ? ui.modeToLight : ui.modeToDark;
   button.title = dark ? ui.modeToLightTitle : ui.modeToDarkTitle;
 }
@@ -973,8 +1090,11 @@ function paintModeButton(id = document.documentElement.dataset.skin) {
 function showSkin(id) {
   document.documentElement.dataset.skin = id;
   $("#skin").value = id;
-  lastSkinByScheme[SKIN_BY_ID.get(id).scheme] = id;
-  paintModeButton(id);
+}
+
+function showMode(mode) {
+  document.documentElement.dataset.mode = mode;
+  paintModeButton(mode);
 }
 
 function pickUserSkin(id) {
@@ -987,15 +1107,24 @@ function pickUserSkin(id) {
   requestAnimationFrame(stageHeight);
 }
 
+function pickUserMode(mode) {
+  if (!isMode(mode)) return;
+  showMode(mode);
+  view.mode = mode;
+  forgetParam("mode");
+  save();
+  stageHeight();
+  requestAnimationFrame(stageHeight);
+}
+
 $("#skin").addEventListener("change", (event) => pickUserSkin(event.target.value));
 $("#mode-toggle").addEventListener("click", () => {
-  const current = document.documentElement.dataset.skin;
-  pickUserSkin(isDarkSkin(current) ? lastSkinByScheme.light : lastSkinByScheme.dark);
+  const current = document.documentElement.dataset.mode;
+  pickUserMode(current === "dark" ? "light" : "dark");
 });
 darkMedia.addEventListener("change", () => {
-  const urlSkin = new URLSearchParams(location.search).get("skin");
-  if (view.skin !== null || isSkin(urlSkin)) return;
-  showSkin(systemDefaultSkin());
+  if (view.mode !== null || isMode(new URLSearchParams(location.search).get("mode"))) return;
+  showMode(systemDefaultMode());
   stageHeight();
   requestAnimationFrame(stageHeight);
 });
@@ -1032,9 +1161,12 @@ function dropTarget(event) {
   if (dragging.type === "seg") {
     const piece = event.target.closest("[data-seg]");
     if (!piece || piece.dataset.seg === dragging.id) return null;
-    const where = side(piece, event);
     const order = model.activeSegments(state);
-    const before = where === "before" ? piece.dataset.seg : order[order.indexOf(piece.dataset.seg) + 1] ?? null;
+    const dragIdx = order.indexOf(dragging.id);
+    const targetIdx = order.indexOf(piece.dataset.seg);
+    // Dropping anywhere onto an immediate neighbor swaps cleanly instead of acting as a misleading no-op.
+    const where = dragIdx + 1 === targetIdx ? "after" : dragIdx - 1 === targetIdx ? "before" : side(piece, event);
+    const before = where === "before" ? piece.dataset.seg : order[targetIdx + 1] ?? null;
     return { mark: piece, cls: `drop-${where}`, apply: () => model.moveSegment(state, dragging.id, before === dragging.id ? order[order.indexOf(before) + 1] ?? null : before) };
   }
   const tailRow = event.target.closest("[data-tail]");
@@ -1043,9 +1175,15 @@ function dropTarget(event) {
   }
   const blockElement = event.target.closest("[data-block]");
   if (blockElement) {
-    if (blockElement.dataset.block === dragging.id) return null;
-    const where = side(blockElement, event);
-    return { mark: blockElement, cls: `drop-${where}`, apply: () => model.moveBlock(state, dragging.id, { [where]: blockElement.dataset.block }) };
+    const targetId = blockElement.dataset.block;
+    if (targetId === dragging.id) return null;
+    const rows = model.visibleRows(state);
+    const shared = rows.find((row) => row.includes(dragging.id) && row.includes(targetId));
+    const dragIdx = shared ? shared.indexOf(dragging.id) : -1;
+    const targetIdx = shared ? shared.indexOf(targetId) : -1;
+    // Dropping anywhere onto an immediate neighbor in the same row swaps cleanly instead of being a silent no-op.
+    const where = shared && dragIdx + 1 === targetIdx ? "after" : shared && dragIdx - 1 === targetIdx ? "before" : side(blockElement, event);
+    return { mark: blockElement, cls: `drop-${where}`, apply: () => model.moveBlock(state, dragging.id, { [where]: targetId }) };
   }
   const gap = event.target.closest(".gap");
   if (gap) {
@@ -1168,7 +1306,9 @@ $("#download-json").addEventListener("click", () => {
 
 $("#notes").value = view.notes;
 const shownSkin = document.documentElement.dataset.skin;
-showSkin(isSkin(shownSkin) ? shownSkin : view.skin ?? systemDefaultSkin());
+showSkin(isSkin(shownSkin) ? shownSkin : view.skin ?? DEFAULT_SKIN);
+const shownMode = document.documentElement.dataset.mode;
+showMode(isMode(shownMode) ? shownMode : view.mode ?? systemDefaultMode());
 if (pasted) {
   $("#import-text").value = JSON.stringify(pasted, null, 2);
   importStatus = { kind: "restored", problems: problemsOf(pasted), bad: false };
@@ -1194,7 +1334,8 @@ window.__builder = {
   importConfig,
   lines: () => [...lastLines],
   skin: () => document.documentElement.dataset.skin,
-  skins: () => [...SKIN_BY_ID.keys()]
+  skins: () => [...SKIN_BY_ID.keys()],
+  mode: () => document.documentElement.dataset.mode
 };
 $("#boot-fail").hidden = true;
 document.documentElement.dataset.ready = "1";

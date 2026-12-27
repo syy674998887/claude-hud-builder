@@ -32,7 +32,7 @@ const ABSOLUTE_TIMES = ["absolute", "both", "elapsedAndAbsolute"];
 
 export const OVERLAY = {
   groups: [
-    { id: "line1", title: "第一行" },
+    { id: "line1", title: "主信息栏" },
     { id: "meter", title: "上下文与用量" },
     { id: "cache", title: "缓存与令牌" },
     { id: "activity", title: "正在发生的事" },
@@ -69,8 +69,8 @@ export const OVERLAY = {
 
   /** Rows of the multi-line layout. Each one is a claude-hud "element". */
   blocks: [
-    // The element that draws the first line, where every first-line piece lives.
-    { id: "project", title: "第一行", firstLine: true },
+    // The element that draws the primary composite bar, where every first-line piece lives.
+    { id: "project", title: "主信息栏", firstLine: true },
     { id: "addedDirs", title: "附加目录" },
     { id: "context", title: "上下文" },
     { id: "usage", title: "用量" },
@@ -144,7 +144,7 @@ export const OVERLAY = {
     { id: "workflowCount", group: "line1", title: "运行中的工作流数", segment: "workflowCount", flag: "display.showWorkflowCount", desc: "这次会话里还在跑的工作流有几个，一个都没有时显示 0。工作流里面的子代理不算进子代理数。", options: [] },
     {
       id: "custom", group: "line1", title: "自定义文字", fixed: true, textKey: "display.customLine", defaultText: "✦ 专注",
-      desc: "在第一行加一段你自己的文字。",
+      desc: "在主信息栏加一段你自己的文字。",
       options: ["display.customLine", "display.customLinePosition"]
     },
 
@@ -191,7 +191,7 @@ export const OVERLAY = {
     },
     "display.modelFormat": {
       title: "模型名的长短", labels: [["full", "完整"], ["compact", "去掉 (1M context) 这类后缀"], ["short", "再去掉开头的 Claude"]],
-      desc: "示例里的模型名「Fable 5.2」本来就没有前后缀，所以这里看不出差别。"
+      desc: "可在上方预览栏「更多参数」里把模型切换为 Claude Opus 4.6 (1M context) 来查看三者差别。"
     },
     "display.modelOverride": { title: "换成自己写的名字", placeholder: "不填就显示真实的模型名" },
     "display.showProvider": { title: "服务商放在模型名前面", desc: "走代理、不同服务商有同名模型时用得上。识别不到服务商又没填名称时没有效果。" },
@@ -209,8 +209,8 @@ export const OVERLAY = {
     "gitStatus.showDirty": { title: "未提交标记", desc: "有未提交的改动时，分支名后面加 *。" },
     "gitStatus.showAheadBehind": { title: "领先和落后的提交数", desc: "比远端多几个、少几个提交，比如 ↑3 ↓1。" },
     "gitStatus.showFileStats": { title: "文件改动统计", desc: "分支后显示增删行数，并在最后另起一行列出改动的文件。" },
-    "gitStatus.showWorktree": { title: "工作树名", desc: "在 git worktree 里才会出现。切到「在 main 的工作树里」这个示例状态可以看到。" },
-    "gitStatus.protectedBranches": { title: "需要小心的分支", placeholder: "例如 main, master", desc: "在这些分支上，分支名用危险色加 🚨 标出来。切到「在 main 的工作树里」可以看到。" },
+    "gitStatus.showWorktree": { title: "工作树名", desc: "在 git worktree 里才会出现。可在上方「更多参数」中勾选 Worktree 预览。" },
+    "gitStatus.protectedBranches": { title: "需要小心的分支", placeholder: "例如 main, master", desc: "在这些分支上，分支名用危险色加 🚨 标出来。可在上方「更多参数」里把分支改成 main 预览。" },
     "gitStatus.pushWarningThreshold": {
       title: "未推送提交的警告线", min: 0, max: 999, desc: "未推送的提交达到这个数时用警告色，0 表示不启用。要先打开「领先和落后的提交数」。",
       when: { key: "gitStatus.showAheadBehind", is: true }
@@ -234,18 +234,18 @@ export const OVERLAY = {
       desc: "只改变金额，不改变样子。", when: { key: "display.showWeeklyCost", is: true }
     },
     "display.showRoutedCost": { title: "Bedrock / Vertex 的会话也显示", desc: "只对走这两家云厂商计费的会话有影响。" },
-    "@costPlacement": { title: "放在哪里", labels: [["line1", "第一行里"], ["block", "单独一块，可以拖到别的行"]] },
+    "@costPlacement": { title: "放在哪里", labels: [["line1", "主信息栏里"], ["block", "单独一块，可以拖到别的行"]] },
 
     "display.showAuthUser": { title: "登录账号", desc: "显示账号的用户名，也就是邮箱 @ 前面的部分。" },
     "display.authUserFullEmail": { title: "显示完整邮箱", when: { key: "display.showAuthUser", is: true } },
     "display.authUserLength": { title: "账号最多几个字符", min: 0, max: 128, desc: "超出的部分用 … 截断，0 表示不截断。", when: { key: "display.showAuthUser", is: true } },
 
     "display.customLine": { title: "文字", placeholder: "最多 80 个字符" },
-    "display.customLinePosition": { title: "位置", labels: [["last", "第一行结尾"], ["first", "第一行开头"]] },
+    "display.customLinePosition": { title: "位置", labels: [["last", "主信息栏结尾"], ["first", "主信息栏开头"]] },
 
     "display.showContextBar": { title: "进度条" },
     "display.contextValue": { title: "数值写法", labels: [["percent", "百分比"], ["tokens", "令牌数"], ["remaining", "剩余百分比"], ["both", "百分比加令牌数"]] },
-    "display.showTokenBreakdown": { title: "占用高时列出令牌明细", desc: "达到危险线后才出现。切到「上下文快满」可以看到。" },
+    "display.showTokenBreakdown": { title: "占用高时列出令牌明细", desc: "达到危险线后才出现。拖动上方「上下文」滑条超过危险线即可预览。" },
     "display.contextWarningThreshold": { title: "警告线", ...PERCENT, desc: "占用达到这个百分比时变成警告色。" },
     "display.contextCriticalThreshold": { title: "危险线", ...PERCENT, desc: "达到这个百分比时变成危险色，并显示令牌明细。" },
     "display.autoCompactWindow": {
@@ -266,7 +266,7 @@ export const OVERLAY = {
       when: { key: "display.timeFormat", in: ABSOLUTE_TIMES }
     },
     "display.showClockSeconds": { title: "时刻精确到秒", when: { key: "display.timeFormat", in: ABSOLUTE_TIMES } },
-    "display.usagePace": { title: "节奏提醒", desc: "按当前速度会在重置前用完时，标成警告色或危险色并加上 ▲。切到「用量吃紧」可以看到。" },
+    "display.usagePace": { title: "节奏提醒", desc: "按当前速度会在重置前用完时，标成警告色或危险色并加上 ▲。拉高上方「5h 用量」并调小「更多参数」里的 5h 已过时间可预览。" },
     "display.sevenDayThreshold": { title: "每周用量从多少开始显示", ...PERCENT, desc: "低于这个百分比时不显示每周用量，0 表示一直显示。" },
     "display.usageThreshold": { title: "用量低于多少时整段隐藏", ...PERCENT, desc: "两个窗口都低于这个百分比时不显示用量，0 表示一直显示。" },
     "display.usageCautionThreshold": { title: "提醒线", ...PERCENT, desc: "用量到这个百分比先变成提醒色，再往上才是警告色。0 表示不分这一档；设得不比警告线低也等于没有。" },
@@ -285,7 +285,7 @@ export const OVERLAY = {
 
     "lineLayout": {
       title: "布局", labels: [["expanded", "多行"], ["compact", "单行"]],
-      desc: "单行布局把会话信息压成一行，各部分的位置由插件决定，只有第一行里的先后可以调。"
+      desc: "单行布局把会话信息压成一行，各部分的位置由插件决定，只有主信息栏里的先后可以调。"
     },
     // zh-Hans and zh-TW are the plugin's aliases of zh and zh-Hant.
     "language": { title: "标签语言", labels: [["en", "English"], ["zh", "简体中文"], ["zh-Hant", "繁體中文"], ["pt-BR", "Português"]], hide: ["zh-Hans", "zh-TW"] },
@@ -313,7 +313,7 @@ export const OVERLAY = {
     { key: "colors.custom", title: "自定义文字" }
   ],
   namedColors: [["dim", "暗"], ["red", "红"], ["green", "绿"], ["yellow", "黄"], ["magenta", "品红"], ["cyan", "青"], ["brightBlue", "亮蓝"], ["brightMagenta", "亮品红"]],
-  numberedColors: [[208, "橙"], [214, "金"], [39, "天蓝"], [141, "淡紫"], [245, "灰"]],
+  numberedColors: [],
   barChars: [
     { key: "colors.barFilled", title: "进度条已用部分", choices: ["█", "■", "▰", "●", "▮", "#"] },
     { key: "colors.barEmpty", title: "进度条未用部分", choices: ["░", "□", "▱", "○", "▯", "-", "·"] }

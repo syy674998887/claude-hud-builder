@@ -1,107 +1,341 @@
-/* 玻璃: frosted glass over a still aurora. */
+/* 液态玻璃: Apple Liquid Glass — fluid aurora refracted through high-clarity sculpted glass lenses.
+   Optical blur is kept on floating chrome where content scrolls underneath (.stage, .tray, .right), while in-flow
+   surfaces use translucent specular gradients and rim highlights for smooth 60fps rendering. */
 html[data-skin="glass"] {
-  color-scheme: dark;
-  --paper: #3f307e;
-  --sheet: #523ca8;
-  --field: #0d1233;
-  --ink: #eef1ff;
-  --on-ink: #11163a;
-  --slate: #bcc3e6;
-  --line: #4e5791;
-  --marker: #67e8f9;
-  --marker-ink: #083344;
-  --warn: #ffb497;
-  --tray: #2e3043;
-  --on-tray: #f4f6ff;
-  --page-bg: #0a0e27;
-  --sheet-bg: rgba(255, 255, 255, 0.08);
-  --stage-bg: rgba(10, 14, 39, 0.75);
-  --hover: rgba(255, 255, 255, 0.1);
-  --focus: #ffffff;
-  --marker-wash: rgba(103, 232, 249, 0.14);
-  --term-edge: rgba(255, 255, 255, 0.14);
-  --tray-soft: rgba(244, 246, 255, 0.72);
-  --tray-line: rgba(244, 246, 255, 0.3);
-  --tray-rule: rgba(244, 246, 255, 0.14);
-  --tray-rule-soft: rgba(244, 246, 255, 0.08);
-  --body: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --body: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   --head: var(--body);
   --head-weight: 600;
   --bw: 1px;
   --rule-w: 1px;
-  --r-xs: 6px;
-  --r-s: 10px;
-  --r-m: 18px;
+  --r-xs: 8px;
+  --r-s: 12px;
+  --r-m: 22px;
   --r-pill: 999px;
-  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 12px 28px -16px rgba(2, 4, 20, 0.85);
-  --shadow-btn: 0 0 0 0 transparent;
+}
+
+/* ---- light: daylight crystal prism & airy translucent liquid glass ---- */
+html[data-skin="glass"][data-mode="light"] {
+  color-scheme: light;
+  --paper: #eaf0ff;
+  --sheet: #f7faff;
+  --field: #ffffff;
+  --ink: #111838;
+  --on-ink: #ffffff;
+  --slate: #434d76;
+  --line: #b8c6ec;
+  --marker: #1d4ed8;
+  --marker-ink: #ffffff;
+  --warn: #be123c;
+  --tray: #edf2ff;
+  --on-tray: #111838;
+  --page-bg: #e9effd;
+  --sheet-bg: rgba(255, 255, 255, 0.56);
+  --stage-bg: rgba(255, 255, 255, 0.52);
+  --hover: rgba(255, 255, 255, 0.86);
+  --focus: #2563eb;
+  --marker-wash: rgba(37, 99, 235, 0.14);
+  --term-edge: rgba(255, 255, 255, 0.9);
+  --tray-soft: rgba(17, 24, 56, 0.72);
+  --tray-line: rgba(17, 24, 56, 0.2);
+  --tray-rule: rgba(17, 24, 56, 0.11);
+  --tray-rule-soft: rgba(17, 24, 56, 0.07);
+  --shadow-card: inset 0 1.5px 0 rgba(255, 255, 255, 0.96), inset 1px 0 0 rgba(255, 255, 255, 0.72), inset 0 -1px 0 rgba(130, 154, 224, 0.24), 0 18px 42px -18px rgba(30, 48, 120, 0.22);
+  --shadow-btn: inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 -1px 0 rgba(120, 145, 215, 0.2), 0 3px 10px -4px rgba(28, 45, 115, 0.16);
+  --gl-aurora:
+    radial-gradient(50vmax 38vmax at 12% 10%, rgba(56, 189, 248, 0.42) 0%, rgba(56, 189, 248, 0.14) 44%, transparent 72%),
+    radial-gradient(48vmax 36vmax at 88% 12%, rgba(167, 139, 250, 0.40) 0%, rgba(167, 139, 250, 0.13) 44%, transparent 72%),
+    radial-gradient(48vmax 36vmax at 80% 76%, rgba(251, 113, 133, 0.28) 0%, rgba(251, 113, 133, 0.09) 44%, transparent 72%),
+    radial-gradient(52vmax 36vmax at 18% 82%, rgba(45, 212, 191, 0.34) 0%, rgba(45, 212, 191, 0.11) 44%, transparent 72%);
+  --gl-lens-fill: linear-gradient(155deg, rgba(255, 255, 255, 0.80) 0%, rgba(255, 255, 255, 0.40) 52%, rgba(238, 245, 255, 0.62) 100%);
+  --gl-pill-fill: linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(242, 247, 255, 0.56) 100%);
+  --gl-track-fill: rgba(255, 255, 255, 0.42);
+  --gl-thumb-fill: linear-gradient(180deg, #1d4ed8, #2563eb);
+  --gl-rim-hi: rgba(255, 255, 255, 0.98);
+  --gl-rim: rgba(154, 174, 232, 0.46);
+  --gl-tag-grad: linear-gradient(135deg, #2563eb, #4f46e5);
+  --gl-cta-grad: linear-gradient(125deg, #0284c7, #2563eb 50%, #7c3aed);
+  --gl-accent-glow: 0 8px 22px -6px rgba(37, 99, 235, 0.48);
+  --gl-tray-fill: linear-gradient(180deg, rgba(255, 255, 255, 0.78), rgba(238, 244, 255, 0.86));
+  --gl-field-fill: rgba(255, 255, 255, 0.86);
+  --gl-field-inset: inset 0 1px 3px rgba(25, 42, 110, 0.1), inset 0 -1px 0 rgba(255, 255, 255, 0.85);
+  --gl-term-bezel: 0 0 0 1px rgba(255, 255, 255, 0.92), 0 0 0 2px rgba(145, 165, 228, 0.35), 0 14px 32px -14px rgba(24, 38, 108, 0.3);
+  --gl-title-glow: 0 1px 18px rgba(59, 130, 246, 0.2);
+  accent-color: #2563eb;
+}
+
+/* ---- dark: obsidian prism & high-clarity luminous liquid glass ---- */
+html[data-skin="glass"][data-mode="dark"] {
+  color-scheme: dark;
+  --paper: #342c70;
+  --sheet: #453994;
+  --field: #0a102c;
+  --ink: #f0f4ff;
+  --on-ink: #0a102a;
+  --slate: #c0cae8;
+  --line: #5b6aa8;
+  --marker: #67e8f9;
+  --marker-ink: #072f3e;
+  --warn: #ffb497;
+  --tray: #21284a;
+  --on-tray: #f4f7ff;
+  --page-bg: #070c1f;
+  --sheet-bg: rgba(255, 255, 255, 0.08);
+  --stage-bg: rgba(255, 255, 255, 0.07);
+  --hover: rgba(255, 255, 255, 0.16);
+  --focus: #67e8f9;
+  --marker-wash: rgba(103, 232, 249, 0.16);
+  --term-edge: rgba(255, 255, 255, 0.22);
+  --tray-soft: rgba(240, 244, 255, 0.74);
+  --tray-line: rgba(255, 255, 255, 0.24);
+  --tray-rule: rgba(255, 255, 255, 0.14);
+  --tray-rule-soft: rgba(255, 255, 255, 0.08);
+  --shadow-card: inset 0 1.5px 0 rgba(255, 255, 255, 0.34), inset 1px 0 0 rgba(255, 255, 255, 0.16), inset 0 -1px 0 rgba(103, 232, 249, 0.14), 0 22px 46px -18px rgba(2, 5, 20, 0.85);
+  --shadow-btn: inset 0 1px 0 rgba(255, 255, 255, 0.30), inset 0 -1px 0 rgba(255, 255, 255, 0.06), 0 4px 14px -6px rgba(2, 5, 20, 0.7);
+  --gl-aurora:
+    radial-gradient(50vmax 38vmax at 12% 10%, rgba(56, 189, 248, 0.34) 0%, rgba(56, 189, 248, 0.13) 42%, transparent 72%),
+    radial-gradient(48vmax 36vmax at 88% 14%, rgba(129, 140, 248, 0.36) 0%, rgba(129, 140, 248, 0.13) 42%, transparent 72%),
+    radial-gradient(50vmax 36vmax at 80% 78%, rgba(232, 121, 249, 0.28) 0%, rgba(232, 121, 249, 0.10) 42%, transparent 72%),
+    radial-gradient(54vmax 38vmax at 16% 84%, rgba(45, 212, 191, 0.28) 0%, rgba(45, 212, 191, 0.10) 42%, transparent 72%);
+  --gl-lens-fill: linear-gradient(155deg, rgba(255, 255, 255, 0.15) 0%, rgba(255, 255, 255, 0.04) 50%, rgba(165, 220, 255, 0.09) 100%);
+  --gl-pill-fill: linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.06) 100%);
+  --gl-track-fill: rgba(255, 255, 255, 0.07);
+  --gl-thumb-fill: linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(226, 236, 255, 0.88));
+  --gl-rim-hi: rgba(255, 255, 255, 0.44);
+  --gl-rim: rgba(186, 214, 255, 0.24);
+  --gl-tag-grad: linear-gradient(135deg, #67e8f9, #a5b4fc);
+  --gl-cta-grad: linear-gradient(125deg, #67e8f9, #a5b4fc 52%, #e879f9);
+  --gl-accent-glow: 0 8px 24px -6px rgba(103, 232, 249, 0.52);
+  --gl-tray-fill: linear-gradient(180deg, rgba(16, 23, 56, 0.66), rgba(9, 13, 36, 0.80));
+  --gl-field-fill: rgba(8, 14, 42, 0.58);
+  --gl-field-inset: inset 0 2px 6px rgba(2, 5, 20, 0.48), inset 0 -1px 0 rgba(255, 255, 255, 0.12);
+  --gl-term-bezel: 0 0 0 1px rgba(255, 255, 255, 0.28), 0 0 0 2px rgba(103, 232, 249, 0.14), 0 18px 40px -16px rgba(0, 0, 0, 0.85);
+  --gl-title-glow: 0 0 34px rgba(103, 232, 249, 0.38);
   accent-color: #67e8f9;
 }
-/* The aurora: a few soft fields of colour, held still behind the page while it scrolls. It is a fixed layer of its own
-   rather than a fixed background, which phones draw as if it scrolled. Kept low in the window, below where the HUD
-   sticks, and dim enough that text stays readable on its brightest part. */
+
+/* ---- animations ---- */
+@keyframes glass-drift {
+  0% { transform: translate3d(-1.5%, -1%, 0) scale(1); }
+  50% { transform: translate3d(1.8%, 1.2%, 0) scale(1.04); }
+  100% { transform: translate3d(-0.8%, 1.6%, 0) scale(1.015); }
+}
+@keyframes glass-reveal {
+  0% { opacity: 0; transform: translateY(-6px) scale(0.99); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes glass-sheen {
+  0% { background-position: -140% 0, 0 0; }
+  100% { background-position: 240% 0, 0 0; }
+}
+
 html[data-skin="glass"] body::before {
   content: "";
   position: fixed;
-  inset: 0;
+  inset: -10%;
   z-index: -1;
   pointer-events: none;
-  background:
-    radial-gradient(46vmax 28vmax at 92% 74%, rgba(34, 211, 238, 0.24) 0%, rgba(34, 211, 238, 0.14) 35%, rgba(34, 211, 238, 0.035) 70%, rgba(34, 211, 238, 0) 100%),
-    radial-gradient(52vmax 32vmax at 6% 84%, rgba(139, 92, 246, 0.42) 0%, rgba(139, 92, 246, 0.25) 35%, rgba(139, 92, 246, 0.06) 70%, rgba(139, 92, 246, 0) 100%),
-    radial-gradient(50vmax 26vmax at 56% 112%, rgba(236, 72, 153, 0.28) 0%, rgba(236, 72, 153, 0.16) 35%, rgba(236, 72, 153, 0.04) 70%, rgba(236, 72, 153, 0) 100%);
+  background: var(--gl-aurora);
+  animation: glass-drift 22s ease-in-out infinite alternate;
 }
+html[data-skin="glass"] .top h1 { letter-spacing: -0.015em; text-shadow: var(--gl-title-glow); }
 
-/* The blur goes only where something scrolls under the glass: the sticky HUD and the tray. The cards and panels sit
-   over nothing but the still, smooth aurora, where a blur would cost a pass per card on every scrolled frame and
-   show nothing. */
-html[data-skin="glass"] .stage {
-  -webkit-backdrop-filter: blur(20px) saturate(150%);
-  backdrop-filter: blur(20px) saturate(150%);
-}
-html[data-skin="glass"] .tray {
-  background: rgba(9, 12, 34, 0.85);
-  border-top: 1px solid rgba(255, 255, 255, 0.12);
-  -webkit-backdrop-filter: blur(24px) saturate(150%);
-  backdrop-filter: blur(24px) saturate(150%);
-}
-/* Without blur the bars that stick go solid, so nothing reads through them; so does everything for anyone who asks
-   their system for less transparency. */
-@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  html[data-skin="glass"] { --stage-bg: #0a0e27; }
-  html[data-skin="glass"] .tray { background: #0c1030; }
-}
-@media (prefers-reduced-transparency: reduce) {
-  html[data-skin="glass"] { --stage-bg: #0a0e27; --sheet-bg: #1b2143; }
-  html[data-skin="glass"] .tray { background: #0c1030; }
-}
-
+/* ---- glass surfaces (blur only on floating/sticky chrome over scrolling content) ---- */
+html[data-skin="glass"] .stage,
 html[data-skin="glass"] .right,
-html[data-skin="glass"] .import {
-  border: var(--bw) solid var(--line);
-  border-top-color: rgba(255, 255, 255, 0.32);
+html[data-skin="glass"] .import,
+html[data-skin="glass"] .sim-panel,
+html[data-skin="glass"] .block {
+  border: 1px solid var(--gl-rim);
+  border-top-color: var(--gl-rim-hi);
+  border-left-color: var(--gl-rim-hi);
   border-radius: var(--r-m);
+  background: var(--gl-lens-fill);
+  box-shadow: var(--shadow-card);
 }
+html[data-skin="glass"] .stage,
+html[data-skin="glass"] .right {
+  -webkit-backdrop-filter: blur(26px) saturate(205%) brightness(1.04);
+  backdrop-filter: blur(26px) saturate(205%) brightness(1.04);
+}
+html[data-skin="glass"] .stage { top: 8px; padding: 14px 20px; border-radius: 24px; }
+html[data-skin="glass"] .stage .term { border-radius: 15px; box-shadow: var(--gl-term-bezel); }
+html[data-skin="glass"] .right { top: calc(var(--stage-h) + 20px); }
+html[data-skin="glass"] .sim-panel,
+html[data-skin="glass"] .block { border-radius: 16px; }
 html[data-skin="glass"] .hosted-note {
-  border: var(--bw) solid var(--line);
+  border: 1px solid var(--gl-rim);
+  border-top-color: var(--gl-rim-hi);
   border-left: 3px solid var(--marker);
-  border-radius: var(--r-s);
+  border-radius: 16px;
+  background: var(--gl-lens-fill);
+  box-shadow: var(--shadow-btn);
+}
+html[data-skin="glass"] .sim-panel:not([hidden]),
+html[data-skin="glass"] .import:not([hidden]),
+html[data-skin="glass"] .tray.open .tray-panel { animation: glass-reveal 220ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+/* ---- layout board ---- */
+html[data-skin="glass"] .block { transition: border-color 180ms ease, box-shadow 200ms ease; }
+html[data-skin="glass"] .block:hover { border-color: var(--gl-rim-hi); }
+html[data-skin="glass"] .block.drop-before,
+html[data-skin="glass"] .piece.drop-before { box-shadow: -4px 0 0 var(--marker), var(--shadow-card); }
+html[data-skin="glass"] .block.drop-after,
+html[data-skin="glass"] .piece.drop-after { box-shadow: 4px 0 0 var(--marker), var(--shadow-card); }
+html[data-skin="glass"] .block-label { border-color: var(--gl-rim); border-radius: var(--r-pill); background: var(--gl-track-fill); }
+html[data-skin="glass"] .piece { border-color: var(--gl-rim); border-radius: 12px; background: var(--gl-track-fill); }
+html[data-skin="glass"] .chip { border-radius: 9px; transition: background-color 160ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1); }
+html[data-skin="glass"] .chip.sel { background: var(--gl-tag-grad); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), var(--gl-accent-glow); }
+
+/* ---- pill segmented controls ---- */
+html[data-skin="glass"] .seg {
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--gl-rim);
+  border-top-color: var(--gl-rim-hi);
+  border-radius: var(--r-pill);
+  background: var(--gl-track-fill);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+html[data-skin="glass"] .seg button {
+  margin-left: 0;
+  border: 1px solid transparent;
+  border-radius: var(--r-pill);
+  background: transparent;
+  transition: background-color 180ms ease, color 180ms ease, box-shadow 200ms ease;
+}
+html[data-skin="glass"] .seg button:first-child,
+html[data-skin="glass"] .seg button:last-child { border-radius: var(--r-pill); }
+html[data-skin="glass"] .seg button:hover:not([aria-pressed="true"]) { background: var(--hover); color: var(--ink); }
+html[data-skin="glass"] .seg button[aria-pressed="true"],
+html[data-skin="glass"] .choice[aria-pressed="true"],
+html[data-skin="glass"] .sim-toggle[aria-expanded="true"] {
+  border-color: var(--gl-rim-hi);
+  background: var(--gl-thumb-fill);
+  color: var(--on-ink);
+  font-weight: 600;
+  box-shadow: var(--shadow-btn);
 }
 
-html[data-skin="glass"] .top h1 { text-shadow: 0 0 28px rgba(167, 139, 250, 0.45); }
+/* ---- capsule buttons, tags & fields ---- */
+html[data-skin="glass"] .plain-btn,
+html[data-skin="glass"] .choice,
+html[data-skin="glass"] .row-btn,
+html[data-skin="glass"] .tray button,
+html[data-skin="glass"] .stage select,
+html[data-skin="glass"] .sim-inline select,
+html[data-skin="glass"] .skin-ctl select { border-radius: var(--r-pill); }
 
-/* The main tray button carries the aurora; pointing at it lifts it a little. */
+html[data-skin="glass"] .plain-btn,
+html[data-skin="glass"] .choice,
+html[data-skin="glass"] .row-btn,
+html[data-skin="glass"] .stage select,
+html[data-skin="glass"] .sim-inline select,
+html[data-skin="glass"] .skin-ctl select,
+html[data-skin="glass"] .sw,
+html[data-skin="glass"] .tag {
+  border-color: var(--gl-rim);
+  border-top-color: var(--gl-rim-hi);
+  background: var(--gl-pill-fill);
+  box-shadow: var(--shadow-btn);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease, background-color 180ms ease, box-shadow 200ms ease;
+}
+html[data-skin="glass"] .plain-btn:hover:not(:disabled),
+html[data-skin="glass"] .choice:hover:not(:disabled),
+html[data-skin="glass"] .row-btn:hover:not(:disabled),
+html[data-skin="glass"] .sw:hover,
+html[data-skin="glass"] .tag:hover {
+  border-color: var(--gl-rim-hi);
+  background: var(--hover);
+  transform: translateY(-1px);
+}
+html[data-skin="glass"] .plain-btn:active:not(:disabled),
+html[data-skin="glass"] .choice:active:not(:disabled),
+html[data-skin="glass"] .row-btn:active:not(:disabled),
+html[data-skin="glass"] .sw:active,
+html[data-skin="glass"] .tag:active { transform: scale(0.97); }
+
+html[data-skin="glass"] .tag.on {
+  border-color: transparent;
+  background: var(--gl-tag-grad);
+  color: var(--marker-ink);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.52), var(--gl-accent-glow);
+}
+html[data-skin="glass"] .tag.sel { box-shadow: 0 0 0 2px var(--focus), inset 0 1px 0 rgba(255, 255, 255, 0.52), var(--gl-accent-glow); }
+
+html[data-skin="glass"] .option input[type="number"],
+html[data-skin="glass"] .option input[type="text"],
+html[data-skin="glass"] .option textarea,
+html[data-skin="glass"] .import textarea,
+html[data-skin="glass"] .sim-branch input,
+html[data-skin="glass"] .sw-hex-text,
+html[data-skin="glass"] .json-out {
+  border-color: var(--gl-rim);
+  border-radius: var(--r-s);
+  background: var(--gl-field-fill);
+  box-shadow: var(--gl-field-inset);
+}
+
+/* ---- frosted bottom dock ---- */
+html[data-skin="glass"] .tray {
+  background: var(--gl-tray-fill);
+  border-top: 1px solid var(--gl-rim-hi);
+  box-shadow: inset 0 1px 0 var(--gl-rim-hi), 0 -10px 30px -16px rgba(0, 0, 0, 0.35);
+  -webkit-backdrop-filter: blur(28px) saturate(210%) brightness(1.04);
+  backdrop-filter: blur(28px) saturate(210%) brightness(1.04);
+}
 html[data-skin="glass"] .tray .primary {
   border-color: transparent;
-  background: linear-gradient(120deg, #67e8f9, #a5b4fc 60%, #d8b4fe);
+  background-image: linear-gradient(110deg, transparent 28%, rgba(255, 255, 255, 0.44) 50%, transparent 72%), var(--gl-cta-grad);
+  background-size: 220% 100%, 100% 100%;
+  background-position: -140% 0, 0 0;
+  background-repeat: no-repeat;
+  color: var(--marker-ink);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.52), var(--gl-accent-glow);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), filter 180ms ease, box-shadow 200ms ease;
 }
 html[data-skin="glass"] .tray .primary:hover:not(:disabled) {
   border-color: transparent;
-  filter: brightness(1.1);
+  filter: brightness(1.07);
+  transform: translateY(-1px);
+  animation: glass-sheen 650ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+html[data-skin="glass"] .tray .primary:active:not(:disabled) { transform: scale(0.97); }
+html[data-skin="glass"] .tray .tray-tabs button[aria-selected="true"] {
+  border-color: transparent;
+  background: var(--gl-tag-grad);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), var(--gl-accent-glow);
 }
 
-/* A ring keeps the darkest and the lightest colour dots visible on glass. */
-html[data-skin="glass"] .sw > i:first-child:not(.now) { box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.24); }
+html[data-skin="glass"] .sw > i:first-child:not(.now) { box-shadow: 0 0 0 1px var(--gl-rim); }
+html[data-skin="glass"] option { background-color: var(--sheet); color: var(--ink); }
 
-/* The lists the browser opens from a <select> follow the page where the browser lets them. */
-html[data-skin="glass"] option { background-color: #141a3f; color: #eef1ff; }
+/* ---- fallbacks & accessibility ---- */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  html[data-skin="glass"] .stage { background: var(--paper); }
+  html[data-skin="glass"] .tray { background: var(--tray); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  html[data-skin="glass"] .stage { background: var(--paper); }
+  html[data-skin="glass"] .right,
+  html[data-skin="glass"] .import,
+  html[data-skin="glass"] .sim-panel,
+  html[data-skin="glass"] .hosted-note,
+  html[data-skin="glass"] .block { background: var(--sheet); }
+  html[data-skin="glass"] .tray { background: var(--tray); }
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-skin="glass"] body::before,
+  html[data-skin="glass"] .sim-panel:not([hidden]),
+  html[data-skin="glass"] .import:not([hidden]),
+  html[data-skin="glass"] .tray.open .tray-panel,
+  html[data-skin="glass"] .tray .primary:hover:not(:disabled) { animation: none; }
+  html[data-skin="glass"] .block,
+  html[data-skin="glass"] .chip,
+  html[data-skin="glass"] .seg button,
+  html[data-skin="glass"] .plain-btn,
+  html[data-skin="glass"] .choice,
+  html[data-skin="glass"] .row-btn,
+  html[data-skin="glass"] .sw,
+  html[data-skin="glass"] .tag,
+  html[data-skin="glass"] .tray .primary { transition: none; }
+}

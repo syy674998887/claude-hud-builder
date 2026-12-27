@@ -23,8 +23,8 @@ import { stripAnsi } from "../src/ansi.js";
 import { buildCatalog, holds, schemaFrom } from "../src/catalog.js";
 import { createModel, getPath, setPath } from "../src/model.js";
 import { tSkin } from "../src/i18n.js";
-import { makeDemo, renderHud, SCENARIOS } from "../src/sim.js";
-import { DEFAULT_DARK_SKIN, DEFAULT_SKIN, ROOT_SKIN, skins as pageSkins } from "../src/skins.js";
+import { DEMO_EFFORTS, DEMO_MODELS, makeDemo, renderHud, simPatch } from "../src/sim.js";
+import { DEFAULT_MODE, DEFAULT_SKIN, MODES, ROOT_SKIN, skins as pageSkins } from "../src/skins.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.dirname(HERE);
@@ -68,7 +68,7 @@ const INV = {
   import: "8 import and the hosted page",
   reload: "9 reload restores",
   dnd: "10 drag and drop",
-  view: "11 width and scenarios",
+  view: "11 width and simulation controls",
   i18n: "12 bilingual UI, JSON export & safe import",
   skins: "13 page skins"
 };
@@ -213,19 +213,19 @@ async function loadClaudeHud(folder) {
 }
 
 /**
- * claude-hud's own render of `raw` in one scenario and width, made exactly as src/app.js makes the preview.
+ * claude-hud's own render of `raw` for the active simulation overrides and width, made exactly as src/app.js draws the preview.
  * The renderer reads environment variables (one can name a cloud provider and change the model badge); the page
  * cannot know the visitor's, so both sides render with none: Node's are swapped out while the render runs, and a
  * page that hands its renderer any that change the output fails the comparison.
  */
-function nodeRender(session, raw, scenarioId, width) {
-  const scenario = SCENARIOS.find((entry) => entry.id === scenarioId);
-  if (!scenario) throw new Error(`the page shows a scenario Node does not know: ${scenarioId}`);
+function nodeRender(session, raw, width, simOverrides = null) {
   const saved = process.env;
   process.env = {};
   if (process.env === saved) throw new Error("process.env could not be swapped for an empty one, so Node would render with this machine's environment");
   try {
-    return renderHud(session.node.hud, raw, { demo: makeDemo(NOW), patch: scenario.patch(NOW), width, now: NOW });
+    const demo = makeDemo(NOW);
+    const patch = simPatch(demo, simOverrides, NOW);
+    return renderHud(session.node.hud, raw, { demo, patch, width, now: NOW });
   } finally {
     process.env = saved;
   }
@@ -443,7 +443,6 @@ const HELPERS = String.raw`(() => {
     const diff = model.diff(state);
     const values = {};
     for (const key of optionKeys()) values[key] = model.get(state, key);
-    const pressed = $$("#scenarios [data-scenario]").filter((element) => element.getAttribute("aria-pressed") === "true");
     const theme = $$("[data-theme]").filter((element) => element.getAttribute("aria-pressed") === "true");
     const detailRemove = $("#detail-body [data-remove]");
     const board = root("#board-body");
@@ -471,8 +470,8 @@ const HELPERS = String.raw`(() => {
         removable: $$("#palette-body [data-remove]").map((element) => element.dataset.remove)
       },
       values,
-      scenario: pressed.length === 1 ? pressed[0].dataset.scenario : null,
-      width: Number(root("#width").value),
+      sim: b.getView().sim ?? null,
+      width: Number(root("#sim-width").value),
       theme: theme.length === 1 ? theme[0].dataset.theme : null,
       notes: $("#notes") ? $("#notes").value : null,
       trayN: $("#tray-n") ? $("#tray-n").textContent.trim() : null,
@@ -550,12 +549,14 @@ const HELPERS = String.raw`(() => {
     const b = builder();
     return {
       skin: page.dataset.skin ?? null,
+      mode: page.dataset.mode ?? null,
       prefersDark: typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches,
       uiLang: typeof b.getView === "function" ? b.getView().uiLang : "zh",
       select: select ? select.value : null,
       options: select ? [...select.options].map((option) => [option.value, option.textContent]) : null,
       said: typeof b.skin === "function" ? b.skin() : null,
       skins: typeof b.skins === "function" ? b.skins() : null,
+      saidMode: typeof b.mode === "function" ? b.mode() : null,
       colours: Object.fromEntries(colours.map((token) => [token, style.getPropertyValue("--" + token).trim().toLowerCase()])),
       preview: hudStyles($("#preview"), true),
       around: hudAround($("#preview")),
@@ -595,12 +596,14 @@ const HELPERS = String.raw`(() => {
     }
     return found;
   }
-  // Saves the given skin with every saved view, as another build of the page might have saved it.
-  function plantSkin(skin) {
+  // Saves the given skin (and optional mode) with every saved view, as another build of the page might have saved it.
+  function plantSkin(skin, mode) {
     const planted = [];
     for (const { key } of savedViews()) {
       const saved = JSON.parse(localStorage.getItem(key));
       saved.view.skin = skin;
+      if (mode === null) delete saved.view.mode;
+      else if (mode !== undefined) saved.view.mode = mode;
       localStorage.setItem(key, JSON.stringify(saved));
       planted.push(key);
     }
@@ -737,15 +740,14 @@ async function verify(session, label, snap) {
   check(inv, same([...snap.shown.removable].sort(), [...snap.on].sort()), () => `${where}: the palette has remove buttons for ${J(snap.shown.removable)}, but the tags on are ${J(snap.on)}`);
 
   // The preview is what claude-hud itself draws for the config the page holds.
-  if (!check(inv, snap.scenario !== null, () => `${where}: no scenario button is marked as pressed`)) return;
   let expected;
   try {
-    expected = nodeRender(session, snap.raw, snap.scenario, snap.width);
+    expected = nodeRender(session, snap.raw, snap.width, snap.sim);
   } catch (error) {
     fail(inv, `${where}: claude-hud's renderer throws on the config the page holds: ${error.message}; config ${clip(J(snap.raw), 800)}`);
     return;
   }
-  check(inv, sameLines(snap.lines, expected), () => `${where}: the preview (scenario ${snap.scenario}, width ${snap.width}) differs from claude-hud's own render of the page's config: ${linesDiff(snap.lines, expected)}`);
+  check(inv, sameLines(snap.lines, expected), () => `${where}: the preview (width ${snap.width}, sim ${J(snap.sim)}) differs from claude-hud's own render of the page's config: ${linesDiff(snap.lines, expected)}`);
 }
 
 /**
@@ -777,7 +779,7 @@ async function loadChecks(session, { hosted, rawConfig }) {
       hudHooks: b && b.hud ? Object.fromEntries(["checkValue", "mergeConfig", "renderLines"].map((name) => [name, typeof b.hud[name]])) : null,
       boot: boot ? { base: boot.base, allKeys: boot.allKeys, hosted: boot.hosted, upstream: boot.upstream } : null,
       about: window.__bt.seen("#about"),
-      scenarios: window.__bt.$$("#scenarios [data-scenario]").map((element) => element.dataset.scenario)
+      simControls: ["#sim-ctx", "#sim-u5", "#sim-width", "#sim-toggle", "#sim-reset"].every((sel) => Boolean(window.__bt.$(sel)))
     };
   })()`);
   const where = session.name;
@@ -794,7 +796,7 @@ async function loadChecks(session, { hosted, rawConfig }) {
   check(INV.load, typeof version === "string" && facts.about.includes(version), () => `${where}: #about does not name claude-hud ${version}: ${J(facts.about)}`);
   const commit = facts.boot.upstream?.commit;
   if (commit) check(INV.load, facts.about.includes(commit.slice(0, 7)), () => `${where}: #about does not name the commit ${commit.slice(0, 7)}: ${J(facts.about)}`);
-  check(INV.load, same(facts.scenarios, SCENARIOS.map((entry) => entry.id)), () => `${where}: the scenario buttons ${J(facts.scenarios)} are not src/sim.js's ${J(SCENARIOS.map((entry) => entry.id))}`);
+  check(INV.load, facts.simControls === true, () => `${where}: live simulation controls are missing from the stage bar`);
   // The page as it first appears.
   await step(session, "loading");
 }
@@ -810,18 +812,25 @@ function firstDifference(a, b, at = "(top)") {
 
 // ---------- 5 and 6: the two starting points ----------
 
-async function eachScenario(session, label, after) {
-  for (const scenario of SCENARIOS) {
-    const { snap } = await step(session, `${label}, scenario ${scenario.id}`, `bt.$$("#scenarios [data-scenario]").find((element) => element.dataset.scenario === ${J(scenario.id)}).click();`);
-    await after(snap, scenario.id);
+const SIM_PROBES = [
+  { name: "default", apply: `bt.click("#sim-reset");` },
+  { name: "high context & usage", apply: `const set = (s, v) => { const e = bt.$(s); e.value = String(v); e.dispatchEvent(new Event("input", { bubbles: true })); }; set("#sim-ctx", 90); set("#sim-u5", 82);` },
+  { name: "main worktree & idle", apply: `if (bt.$("#sim-panel").hidden) bt.click("#sim-toggle"); const b = bt.$("#sim-branch"); b.value = "main"; b.dispatchEvent(new Event("input", { bubbles: true })); const w = bt.$("#sim-worktree"); w.checked = true; w.dispatchEvent(new Event("change", { bubbles: true })); const a = bt.$("#sim-active"); a.checked = false; a.dispatchEvent(new Event("change", { bubbles: true })); bt.click("#sim-toggle");` }
+];
+
+async function eachSimProbe(session, label, after) {
+  for (const probe of SIM_PROBES) {
+    const { snap } = await step(session, `${label}, sim ${probe.name}`, probe.apply);
+    await after(snap, probe.name);
   }
+  await step(session, `${label}, reset sim`, `bt.click("#sim-reset");`);
 }
 
 async function startEmpty(session) {
   const { snap } = await step(session, "start empty", click("#start-empty"));
   check(INV.empty, snap.on.length === 0, () => `${session.name}: after start empty these tags are still on: ${J(snap.on)}`);
-  await eachScenario(session, "start empty", (shot) => {
-    check(INV.empty, shot.lines.length === 0, () => `${session.name}: start empty still draws ${J(shot.lines.map(stripAnsi))} in scenario ${shot.scenario}`);
+  await eachSimProbe(session, "start empty", (shot, probeName) => {
+    check(INV.empty, shot.lines.length === 0, () => `${session.name}: start empty still draws ${J(shot.lines.map(stripAnsi))} in sim ${probeName}`);
     check(INV.empty, shot.trayN === null && shot.copyDisabled, () => `${session.name}: start empty: the tray counts ${J(shot.trayN)} and #copy is ${shot.copyDisabled ? "disabled" : "enabled"}`);
   });
   const tray = await session.page.evaluate(`window.__bt.seen("#tray-label")`);
@@ -832,9 +841,9 @@ async function startCurrent(session, rawConfig, invariant = INV.current) {
   const { snap } = await step(session, "start from current", click("#start-current"));
   check(invariant, snap.diff.length === 0, () => `${session.name}: start from current lists ${snap.diff.length} changes: ${clip(J(snap.diff), 600)}`);
   // Node renders the config file as written; the page renders what its model makes of it.
-  await eachScenario(session, "start from current", (shot, scenarioId) => {
-    const expected = nodeRender(session, rawConfig, scenarioId, shot.width);
-    check(invariant, sameLines(shot.lines, expected), () => `${session.name}: start from current, scenario ${scenarioId}: the preview is not claude-hud's render of the config itself: ${linesDiff(shot.lines, expected)}`);
+  await eachSimProbe(session, "start from current", (shot, probeName) => {
+    const expected = nodeRender(session, rawConfig, shot.width, shot.sim);
+    check(invariant, sameLines(shot.lines, expected), () => `${session.name}: start from current, sim ${probeName}: the preview is not claude-hud's render of the config itself: ${linesDiff(shot.lines, expected)}`);
   });
   return snap;
 }
@@ -843,7 +852,7 @@ async function startCurrent(session, rawConfig, invariant = INV.current) {
 
 const visible = (option, snap) => !option.when || holds(option.when, (key) => snap.values[key]);
 // The control each option type gets; an option the catalog has no control for is edited as JSON.
-const KINDS = { enum: ["button"], number: ["number"], optionalNumber: ["optional-toggle"], text: ["text"], list: ["list"], color: ["button", "color"], char: ["button", "char"], path: [] };
+const KINDS = { enum: ["button"], number: ["number"], optionalNumber: ["optional-toggle"], text: ["text"], list: ["list"], color: ["button", "color", "color-text"], char: ["button", "char"], path: [] };
 const kindsFor = (type) => KINDS[type] ?? ["json"];
 const exercised = new Set();
 
@@ -944,6 +953,9 @@ async function exercise(session, selector, option, label) {
     const other = buttons.find((control) => control.kind === "button" && control.value !== J(start));
     if (other) await button(JSON.parse(other.value));
     await typed("color", "#3a7bd5", "#3a7bd5");
+    await typed("color-text", "#12ab34", "#12ab34");
+    await typed("color-text", "208", 208);
+    await refused("color-text", "not-a-color", "invalid color code", "#12ab34");
   } else if (type === "char") {
     const buttons = await session.page.evaluate(`window.__bt.describe(${J(selector)}, ${J(key)})`);
     const other = buttons.find((control) => control.kind === "button" && control.value !== J(start));
@@ -1120,7 +1132,7 @@ async function copyAndCheck(session, label, baseRaw, invariant = INV.export) {
   const applied = applyLines(baseRaw, changes);
   let expected;
   try {
-    expected = nodeRender(session, applied, snap.scenario, snap.width);
+    expected = nodeRender(session, applied, snap.width, snap.sim);
   } catch (error) {
     fail(invariant, `${where}: claude-hud's renderer throws on the config the copied lines make: ${error.message}`);
     return lines;
@@ -1140,7 +1152,7 @@ async function copyAndCheck(session, label, baseRaw, invariant = INV.export) {
     for (const fileKey of session.node.catalog.fileKeys) {
       check(invariant, getPath(parsedJson, fileKey) === undefined, () => `${where}: exported config.json includes file key ${fileKey}`);
     }
-    const fromJson = nodeRender(session, parsedJson, snap.scenario, snap.width);
+    const fromJson = nodeRender(session, parsedJson, snap.width, snap.sim);
     check(invariant, sameLines(snap.lines, fromJson), () => `${where}: exported config.json does not draw the preview: ${linesDiff(snap.lines, fromJson)}`);
   }
   return lines;
@@ -1280,12 +1292,12 @@ async function reloadChecks(session) {
     snap = (await step(session, `before reloading: drag piece ${last} onto the left half of ${first}`, `bt.drag(bt.piece(${J(last)}), bt.piece(${J(first)}), "before");`)).snap;
   }
   const selected = snap.selected;
-  // A scenario and a width that change what the preview shows, so that losing them would show.
-  const scenario = SCENARIOS.find((entry) => entry.id !== snap.scenario && !sameLines(nodeRender(session, snap.raw, entry.id, snap.width), snap.lines)) ?? SCENARIOS.find((entry) => entry.id !== snap.scenario);
-  snap = (await step(session, `before reloading: scenario ${scenario.id}`, `bt.$$("#scenarios [data-scenario]").find((element) => element.dataset.scenario === ${J(scenario.id)}).click();`)).snap;
-  const widths = await session.page.evaluate(`window.__bt.$$("#width option").map((option) => Number(option.value))`);
-  const width = widths.find((candidate) => candidate !== snap.width && !sameLines(nodeRender(session, snap.raw, snap.scenario, candidate), snap.lines)) ?? widths.find((candidate) => candidate !== snap.width);
-  if (width !== undefined) snap = (await step(session, `before reloading: width ${width}`, `const select = bt.$("#width"); select.value = ${J(String(width))}; select.dispatchEvent(new Event("change", { bubbles: true }));`)).snap;
+  // Simulation overrides and a width that change what the preview shows, so that losing them would show.
+  snap = (await step(session, "before reloading: custom sim & width", `
+    const set = (s, v) => { const e = bt.$(s); e.value = String(v); e.dispatchEvent(new Event("input", { bubbles: true })); };
+    set("#sim-ctx", 89);
+    set("#sim-width", 96);
+  `)).snap;
   const themes = await session.page.evaluate(`window.__bt.$$("[data-theme]").map((element) => element.dataset.theme)`);
   const theme = themes.find((candidate) => candidate !== snap.theme);
   if (theme !== undefined) snap = (await step(session, `before reloading: terminal theme ${theme}`, `bt.$$("[data-theme]").find((element) => element.dataset.theme === ${J(theme)}).click();`)).snap;
@@ -1302,7 +1314,7 @@ async function reloadChecks(session) {
   const where = `${session.name}: after reloading`;
   check(INV.reload, same(observable(snap), observable(before)), () => `${where}: the page does not show the state it had: first difference at ${firstDifference(observable(snap), observable(before))}`);
   check(INV.reload, same(snap.lines, before.lines), () => `${where}: the preview is not the one before: ${linesDiff(snap.lines, before.lines)}`);
-  check(INV.reload, snap.scenario === before.scenario && snap.width === before.width, () => `${where}: the view is scenario ${snap.scenario} at ${snap.width} columns, not ${before.scenario} at ${before.width}`);
+  check(INV.reload, same(snap.sim, before.sim) && snap.width === before.width, () => `${where}: the view is sim ${J(snap.sim)} at ${snap.width} columns, not ${J(before.sim)} at ${before.width}`);
   check(INV.reload, snap.theme === before.theme && snap.notes === before.notes, () => `${where}: the terminal theme is ${J(snap.theme)} and the notes ${J(snap.notes)}, not ${J(before.theme)} and ${J(before.notes)}`);
   check(INV.reload, snap.selected === selected, () => `${where}: the detail panel shows ${J(snap.selected)}, not ${J(selected)}`);
 
@@ -1456,6 +1468,18 @@ async function dragChecks(session, baseRaw) {
   check(INV.dnd, same(snap.segments.filter((id) => id !== last), pieces.filter((id) => id !== last)), () => `${session.name}: dropping ${last} onto ${first} also moved other pieces: ${J(pieces)} became ${J(snap.segments)}`);
   await copyAndCheck(session, `after dragging ${last}`, baseRaw, INV.dnd);
 
+  // Row-level up/down buttons on the board reorder whole rows vertically without dragging.
+  if (snap.rows.length >= 2) {
+    const rowsBefore = snap.rows;
+    const movedDown = (await step(session, "row button: move row 1 down", `bt.$('#board-body [data-move-row="0"][data-dir="1"]').click();`)).snap;
+    check(INV.dnd, same(movedDown.rows[0], rowsBefore[1]) && same(movedDown.rows[1], rowsBefore[0]),
+      () => `${session.name}: moving row 1 down gave ${J(movedDown.rows)}, expected rows 0 and 1 swapped from ${J(rowsBefore)}`);
+    const movedUp = (await step(session, "row button: move row 2 back up", `bt.$('#board-body [data-move-row="1"][data-dir="-1"]').click();`)).snap;
+    check(INV.dnd, same(movedUp.rows, rowsBefore),
+      () => `${session.name}: moving row 2 back up gave ${J(movedUp.rows)}, expected ${J(rowsBefore)}`);
+    snap = movedUp;
+  }
+
   // The detail panel's position buttons, the way to arrange without dragging: each moves the selected tag's block
   // or piece one place, as a drop there would, and is disabled where there is no such place.
   const places = await session.page.evaluate(`(() => { const b = window.__builder; const state = b.getState(); return b.catalog.tags.filter((tag) => b.model.isOn(state, tag.id)).map((tag) => ({ id: tag.id, ...b.model.place(state, tag) })); })()`);
@@ -1469,6 +1493,22 @@ async function dragChecks(session, baseRaw) {
   };
   if (blockTag) {
     const block = blockTag.block;
+    // Test horizontal swap within a merged row (both via adjacent drag and via left/right buttons).
+    const mergedRow = snap.rows.find((members) => members.length >= 2 && members.includes(block));
+    if (mergedRow) {
+      const idx = mergedRow.indexOf(block);
+      const neighbor = idx > 0 ? mergedRow[idx - 1] : mergedRow[idx + 1];
+      const nearSide = idx > 0 ? "after" : "before";
+      const swapped = await step(session, `drag adjacent block ${block} onto near half of ${neighbor} to swap`, `return bt.drag(bt.block(${J(block)}), bt.block(${J(neighbor)}), ${J(nearSide)});`);
+      const afterRow = swapped.snap.rows.find((members) => members.includes(block));
+      check(INV.dnd, swapped.value === true && afterRow && afterRow.indexOf(block) === (idx > 0 ? idx - 1 : idx + 1),
+        () => `${session.name}: dragging adjacent ${block} onto ${neighbor} (${nearSide}) did not swap in-row: ${J(mergedRow)} -> ${J(afterRow)}`);
+      snap = swapped.snap;
+      const moveBackDir = idx > 0 ? "right" : "left";
+      await press(blockTag.id, `data-move-block="${moveBackDir}"`,
+        snap.rows.map((members) => (members.includes(block) ? mergedRow : members)),
+        (state) => state.rows);
+    }
     // Split first, so that the join that follows has a row other than the first one to join.
     for (const action of ["split", "join", "up", "down", "up"]) {
       const current = snap.rows;
@@ -1572,20 +1612,51 @@ async function emptyBoardChecks(session) {
   await step(session, "clear the imported config", `bt.click("#import-clear"); bt.click("#start-current");`);
 }
 
-// ---------- 11: width and scenarios ----------
+// ---------- 11: width and simulation controls ----------
 
 async function viewChecks(session) {
   await step(session, "start from current for the view", click("#start-current"));
-  const widths = await session.page.evaluate(`window.__bt.$$("#width option").map((option) => option.value)`);
-  check(INV.view, widths.length > 0, `${session.name}: #width offers no widths`);
-  for (const width of widths) {
-    const { snap } = await step(session, `width ${width}`, `const select = bt.$("#width"); select.value = ${J(width)}; select.dispatchEvent(new Event("change", { bubbles: true }));`);
-    check(INV.view, snap.width === Number(width), () => `${session.name}: after choosing width ${width} the page shows ${snap.width}`);
+  for (const width of [72, 112, 180]) {
+    const { snap } = await step(session, `width ${width}`, `const r = bt.$("#sim-width"); r.value = ${J(String(width))}; r.dispatchEvent(new Event("input", { bubbles: true }));`);
+    check(INV.view, snap.width === width, () => `${session.name}: after setting width ${width} the page shows ${snap.width}`);
   }
-  for (const scenario of SCENARIOS) {
-    const { snap } = await step(session, `scenario ${scenario.id}`, `bt.$$("#scenarios [data-scenario]").find((element) => element.dataset.scenario === ${J(scenario.id)}).click();`);
-    check(INV.view, snap.scenario === scenario.id, () => `${session.name}: after clicking scenario ${scenario.id} the page marks ${J(snap.scenario)}`);
-  }
+  // Inline sliders & expandable "More parameters" panel match Node's real renderer across every control type.
+  const simCustom = await step(session, "adjusting inline and expanded simulation controls", `
+    bt.click("#sim-toggle");
+    const setRange = (sel, val) => { const el = bt.$(sel); el.value = String(val); el.dispatchEvent(new Event("input", { bubbles: true })); };
+    const setSelect = (sel, val) => { const el = bt.$(sel); el.value = val; el.dispatchEvent(new Event("change", { bubbles: true })); };
+    const setCheck = (sel, val) => { const el = bt.$(sel); el.checked = val; el.dispatchEvent(new Event("change", { bubbles: true })); };
+    setRange("#sim-ctx", 92);
+    setRange("#sim-u5", 81);
+    setRange("#sim-u7", 94);
+    setRange("#sim-elapsed", 80);
+    setRange("#sim-cache", 45);
+    setRange("#sim-mem", 88);
+    setRange("#sim-ahead", 6);
+    setRange("#sim-behind", 2);
+    setRange("#sim-comp", 4);
+    setRange("#sim-agents", 2);
+    setRange("#sim-wf", 3);
+    setSelect("#sim-model", ${J(DEMO_MODELS[1])});
+    setSelect("#sim-effort", ${J(DEMO_EFFORTS[1])});
+    setSelect("#sim-vcs", "jj");
+    const br = bt.$("#sim-branch"); br.value = "main"; br.dispatchEvent(new Event("input", { bubbles: true }));
+    setCheck("#sim-worktree", true);
+    setCheck("#sim-dirty", false);
+    setCheck("#sim-active", false);
+    await bt.frames();
+    return { open: !bt.$("#sim-panel").hidden, note: bt.$("#scenario-note").textContent };
+  `);
+  check(INV.view, simCustom.value?.open === true && simCustom.snap.sim?.contextPct === 92 && simCustom.snap.sim?.vcs === "jj" && simCustom.snap.sim?.modelName === DEMO_MODELS[1] && simCustom.snap.sim?.active === false,
+    () => `${session.name}: custom sim controls did not apply cleanly: ${J(simCustom.value)}, sim=${J(simCustom.snap.sim)}`);
+  const simReset = await step(session, "resetting simulation controls and closing panel", `
+    bt.click("#sim-reset");
+    bt.click("#sim-toggle");
+    await bt.frames();
+    return { hidden: bt.$("#sim-panel").hidden };
+  `);
+  check(INV.view, simReset.value?.hidden === true && simReset.snap.sim === null && simReset.snap.width === 140,
+    () => `${session.name}: #sim-reset did not clear sim overrides and width: sim=${J(simReset.snap.sim)}, width=${simReset.snap.width}`);
   const themes = await session.page.evaluate(`window.__bt.$$("[data-theme]").map((element) => element.dataset.theme)`);
   // Each terminal theme is marked when picked and gives the preview a background of its own.
   const backgrounds = {};
@@ -1642,8 +1713,8 @@ function machinePaths(file) {
 async function hostedChecks(session, file, fixtures) {
   const leaks = machinePaths(file);
   check(INV.import, leaks.length === 0, () => `${session.name}: the hosted page contains paths or the HUD config of the machine that built it: ${leaks.join("; ")}`);
-  const boot = await session.page.evaluate(`({ rawConfig: window.HUD_BUILDER.rawConfig, columns: window.HUD_BUILDER.columns, widths: window.__bt.$$("#width option").map((option) => Number(option.value)) })`);
-  check(INV.import, same(boot.rawConfig, {}) && boot.columns === null && !boot.widths.includes(BUILDER_COLUMNS), () => `${session.name}: the hosted page took the HUD config or the terminal width of the machine that built it: HUD_BUILDER.rawConfig is ${clip(J(boot.rawConfig), 300)}, HUD_BUILDER.columns ${J(boot.columns)}, the widths offered ${J(boot.widths)}`);
+  const boot = await session.page.evaluate(`({ rawConfig: window.HUD_BUILDER.rawConfig, columns: window.HUD_BUILDER.columns, maxWidth: Number(window.__bt.$("#sim-width").max) })`);
+  check(INV.import, same(boot.rawConfig, {}) && boot.columns === null && boot.maxWidth === 240, () => `${session.name}: the hosted page took the HUD config or the terminal width of the machine that built it: HUD_BUILDER.rawConfig is ${clip(J(boot.rawConfig), 300)}, HUD_BUILDER.columns ${J(boot.columns)}, #sim-width max ${J(boot.maxWidth)}`);
   const defaults = session.node.config.mergeConfig({});
   const pageDefaults = await session.page.evaluate("window.__builder.hud.mergeConfig({})");
   const base = await session.page.evaluate("window.HUD_BUILDER.base");
@@ -1654,7 +1725,7 @@ async function hostedChecks(session, file, fixtures) {
   const { snap } = await step(session, "hosted: clear the imported config", `bt.click("#import-clear"); bt.click("#start-current");`);
   let expected;
   try {
-    expected = nodeRender(session, {}, snap.scenario, snap.width);
+    expected = nodeRender(session, {}, snap.width, snap.sim);
   } catch (error) {
     fail(INV.import, `${session.name}: claude-hud's renderer throws on its own defaults: ${error.message}`);
     return;
@@ -1830,7 +1901,7 @@ const noteOnce = (text) => {
   console.log(`note: ${text}`);
 };
 
-/** The colour tokens each skin gives the page, as its file sets them in its first block over the default's :root. */
+/** The colour tokens each (skin, mode) pair gives the page, read from builder.css and src/skins/<id>.css. */
 function skinColours() {
   const read = (relative) => fs.readFileSync(path.join(REPO, "src", relative), "utf8").replace(/\/\*[\s\S]*?\*\//g, " ");
   const block = (text, head) => {
@@ -1838,11 +1909,23 @@ function skinColours() {
     const found = new RegExp(escaped + "\\s*\\{([^}]*)\\}").exec(text);
     return Object.fromEntries([...(found?.[1] ?? "").matchAll(/--([\w-]+)\s*:\s*([^;]+)/g)].map((match) => [match[1], match[2].trim().toLowerCase()]));
   };
-  const root = block(read("builder.css"), ":root");
-  return new Map(pageSkins.map((skin) => {
-    const own = skin.id === ROOT_SKIN ? {} : block(read(path.join("skins", `${skin.id}.css`)), `html[data-skin="${skin.id}"]`);
-    return [skin.id, Object.fromEntries(SKIN_COLOURS.map((name) => [name, own[name] ?? root[name] ?? null]))];
-  }));
+  const builderText = read("builder.css");
+  const root = block(builderText, ":root");
+  const map = new Map();
+  for (const skin of pageSkins) {
+    if (skin.id === ROOT_SKIN) {
+      const darkOwn = block(builderText, `html[data-skin="${skin.id}"][data-mode="dark"]`);
+      map.set(`${skin.id}:light`, Object.fromEntries(SKIN_COLOURS.map((name) => [name, root[name] ?? null])));
+      map.set(`${skin.id}:dark`, Object.fromEntries(SKIN_COLOURS.map((name) => [name, darkOwn[name] ?? root[name] ?? null])));
+      continue;
+    }
+    const text = read(path.join("skins", `${skin.id}.css`));
+    for (const mode of MODES) {
+      const own = block(text, `html[data-skin="${skin.id}"][data-mode="${mode}"]`);
+      map.set(`${skin.id}:${mode}`, Object.fromEntries(SKIN_COLOURS.map((name) => [name, own[name] ?? root[name] ?? null])));
+    }
+  }
+  return map;
 }
 
 /** A computed colour as [red, green, blue, alpha] (0 to 255, and 0 to 1), or null for a form this test does not read. */
@@ -1914,31 +1997,55 @@ const pickSkin = (id) => `const select = bt.$("#skin");
   bt.click("#copy");
   await new Promise((resolve) => setTimeout(resolve, 50));
   return { before, after: bt.savedViews(), facts, hits, copied: bt.copied.slice(), exported: window.__builder.exportJson(), search: location.search };`;
+const toggleMode = () => `const btn = bt.$("#mode-toggle");
+  if (!btn) throw new Error("#mode-toggle is missing");
+  const before = bt.savedViews();
+  btn.click();
+  await bt.frames();
+  const facts = bt.skinFacts(${J(SKIN_COLOURS)});
+  const hits = bt.hits(${J(SKIN_CONTROLS)});
+  bt.copied.length = 0;
+  bt.interceptClipboard();
+  bt.click("#copy");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  return { before, after: bt.savedViews(), facts, hits, copied: bt.copied.slice(), exported: window.__builder.exportJson(), search: location.search };`;
+const ensureMode = (mode) => `const before = bt.savedViews();
+  if (document.documentElement.dataset.mode !== ${J(mode)}) bt.click("#mode-toggle");
+  await bt.frames();
+  const facts = bt.skinFacts(${J(SKIN_COLOURS)});
+  const hits = bt.hits(${J(SKIN_CONTROLS)});
+  bt.copied.length = 0;
+  bt.interceptClipboard();
+  bt.click("#copy");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  return { before, after: bt.savedViews(), facts, hits, copied: bt.copied.slice(), exported: window.__builder.exportJson(), search: location.search };`;
 const readSkin = () => `return { facts: bt.skinFacts(${J(SKIN_COLOURS)}), saved: bt.savedViews(), search: location.search };`;
 
-/** The skin in effect is `id`, on <html>, in the list and as the page itself says. */
-function showsCheck(at, facts, id) {
-  return check(INV.skins, facts.skin === id && facts.select === id && facts.said === id, () => `${at}: <html data-skin> says ${J(facts.skin)}, #skin shows ${J(facts.select)} and window.__builder.skin() says ${J(facts.said)}, not ${id}`);
+/** The skin and mode in effect are (id, mode), on <html>, in the list and as the page itself says. */
+function showsCheck(at, facts, id, mode) {
+  const skinOk = facts.skin === id && facts.select === id && facts.said === id;
+  const modeOk = mode === undefined || (facts.mode === mode && facts.saidMode === mode);
+  return check(INV.skins, skinOk && modeOk, () => `${at}: <html data-skin=${J(facts.skin)} data-mode=${J(facts.mode)}>, #skin=${J(facts.select)}, __builder=(${J(facts.said)}, ${J(facts.saidMode)}), expected (${id}, ${mode ?? "any"})`);
 }
 
-/** A first visit: follows OS light/dark preference, and offers every skin of src/skins.js in its order. */
+/** A first visit: uses DEFAULT_SKIN, follows OS light/dark preference, and offers every skin of src/skins.js in order. */
 function firstVisitCheck(at, facts) {
-  showsCheck(at, facts, facts.prefersDark ? DEFAULT_DARK_SKIN : DEFAULT_SKIN);
+  showsCheck(at, facts, DEFAULT_SKIN, facts.prefersDark ? "dark" : DEFAULT_MODE);
   check(INV.skins, same(facts.skins, pageSkins.map((skin) => skin.id)), () => `${at}: window.__builder.skins() gives ${J(facts.skins)}, not the ids of src/skins.js, ${J(pageSkins.map((skin) => skin.id))}`);
   const expectedOptions = pageSkins.map((skin) => [skin.id, tSkin(skin, facts.uiLang)]);
   check(INV.skins, same(facts.options, expectedOptions), () => `${at}: #skin offers ${J(facts.options)}, not ${J(expectedOptions)}`);
 }
 
-/** Everything that must hold once `id` is picked, against `reference`, the same pick of the default skin. */
-function skinCheck(at, id, value, reference, colours) {
+/** Everything that must hold once (id, mode) is active, against `reference`, the default skin in light mode. */
+function skinCheck(at, id, mode, value, reference, colours, changedField = "skin") {
   const inv = INV.skins;
   const { facts } = value;
-  showsCheck(at, facts, id);
-  // The skin's colours are in effect, exactly as its file writes them.
-  const expected = colours.get(id);
+  showsCheck(at, facts, id, mode);
+  // The skin's colours for this mode are in effect, exactly as its file writes them.
+  const expected = colours.get(`${id}:${mode}`);
   const off = SKIN_COLOURS.filter((token) => facts.colours[token] !== expected[token]);
-  check(inv, off.length === 0, () => `${at}: the colour tokens in effect are not the ones ${id === ROOT_SKIN ? "the :root block of src/builder.css" : `src/skins/${id}.css`} sets: ${off.map((token) => `--${token} is ${J(facts.colours[token])}, not ${J(expected[token])}`).join("; ")}`);
-  // The HUD is the terminal's, the same in every skin: how each of its elements is drawn, and what is copied.
+  check(inv, off.length === 0, () => `${at}: the colour tokens in effect are not the ones ${id === ROOT_SKIN ? "src/builder.css" : `src/skins/${id}.css`} sets for ${mode}: ${off.map((token) => `--${token} is ${J(facts.colours[token])}, not ${J(expected[token])}`).join("; ")}`);
+  // The HUD is the terminal's, the same in every skin and mode: how each of its elements is drawn, and what is copied.
   const preview = styleDifference(facts.preview, reference.facts.preview);
   check(inv, preview === null, () => `${at}: the preview (#preview) is drawn otherwise than in the default skin: ${preview}`);
   check(inv, same(facts.around, reference.facts.around), () => `${at}: a box the HUD sits in filters, blends or fades it otherwise than in the default skin: ${J(facts.around)}, not ${J(reference.facts.around)}`);
@@ -1951,7 +2058,7 @@ function skinCheck(at, id, value, reference, colours) {
   // The sticky HUD: the height the stylesheet works from is the one this skin gives it, and it hides what scrolls under it.
   check(inv, facts.stageHeight !== null && facts.stageH === `${facts.stageHeight}px`, () => `${at}: --stage-h is ${J(facts.stageH)}, but the sticky HUD (#stage) is ${facts.stageHeight} px tall`);
   const hides = stageHides(facts.stageBack);
-  if (hides === null) noteOnce(`the skin ${id}: the sticky HUD's background (${J(facts.stageBack)}) is in a form this test cannot measure, so whether it hides what scrolls under it went unchecked`);
+  if (hides === null) noteOnce(`the skin ${id} (${mode}): the sticky HUD's background (${J(facts.stageBack)}) is in a form this test cannot measure, so whether it hides what scrolls under it went unchecked`);
   else check(inv, hides, () => `${at}: the sticky HUD's background, ${J(facts.stageBack)}, lets what scrolls under it show through, with no blur`);
   // The title and the lede stay readable where that is cheap to tell: each against the first background colour drawn
   // under it, when that is one opaque colour with no picture over it.
@@ -1959,38 +2066,59 @@ function skinCheck(at, id, value, reference, colours) {
     const ground = readColour(word?.ground ?? null);
     const colour = readColour(word?.colour ?? null);
     if (!word || word.image !== "none" || ground === null || ground[3] < 1 || colour === null) {
-      noteOnce(`the skin ${id}: ${what} sits on ${J(word)}, which this test cannot measure, so its contrast went unmeasured here`);
+      noteOnce(`the skin ${id} (${mode}): ${what} sits on ${J(word)}, which this test cannot measure, so its contrast went unmeasured here`);
       continue;
     }
     const ratio = contrastOn(colour, ground);
     check(inv, ratio >= 4.5, () => `${at}: ${what} in ${word.colour} on ${word.ground} (the background of ${word.from}) has a contrast of ${ratio.toFixed(2)}, below 4.5`);
   }
-  // Picking a skin saves that skin with the view, and changes nothing else that is saved: not the HUD, not the view.
-  const others = (entries) => entries.map(({ key, state, view }) => ({ key, state, view: Object.fromEntries(Object.entries(view).filter(([field]) => field !== "skin")) }));
-  check(inv, value.after.length > 0 && value.after.every((entry) => entry.view.skin === id), () => `${at}: the saved views say the skin is ${J(value.after.map((entry) => entry.view.skin))}, not ${id}`);
-  check(inv, same(others(value.after), others(value.before)), () => `${at}: picking a skin changed more than the skin saved with the view: first difference at ${firstDifference(others(value.after), others(value.before))}`);
+  // Picking a skin or mode saves only that field with the view, and changes nothing else that is saved.
+  const others = (entries) => entries.map(({ key, state, view }) => ({ key, state, view: Object.fromEntries(Object.entries(view).filter(([field]) => field !== changedField)) }));
+  const wantVal = changedField === "skin" ? id : mode;
+  check(inv, value.after.length > 0 && value.after.every((entry) => entry.view[changedField] === wantVal), () => `${at}: the saved views say ${changedField} is ${J(value.after.map((entry) => entry.view[changedField]))}, not ${wantVal}`);
+  check(inv, same(others(value.after), others(value.before)), () => `${at}: picking ${changedField} changed more than ${changedField} saved with the view: first difference at ${firstDifference(others(value.after), others(value.before))}`);
 }
 
 /**
- * Every skin picked in turn, the default first and last, each checked against the default's own pick in this same
- * window and state, so that a pass on the light terminal background is compared with the default on it.
+ * Every skin in BOTH light and dark mode, checking that switching skin preserves mode and toggling mode preserves skin.
  */
 async function skinPass(session, label, colours) {
-  let reference = null;
-  for (const [index, id] of [DEFAULT_SKIN, ...pageSkins.map((skin) => skin.id).filter((entry) => entry !== DEFAULT_SKIN), DEFAULT_SKIN].entries()) {
-    const { value } = await step(session, `${label}: picking the skin ${id} from #skin`, pickSkin(id));
-    if (index === 0) {
-      reference = value;
-      if (!check(INV.skins, reference !== null, `${session.name}: ${label}: the default skin could not be picked, so no skin could be compared with it`)) return;
-      check(INV.skins, reference.copied.length === 1, () => `${session.name}: ${label}: in the default skin #copy copied ${J(reference.copied)}, so what each skin copies went unchecked`);
-    }
-    if (value) skinCheck(`${session.name}: ${label}: after picking the skin ${id}`, id, value, reference, colours);
+  await step(session, `${label}: ensuring light mode`, ensureMode("light"));
+  const { value: reference } = await step(session, `${label}: picking ${DEFAULT_SKIN} in light mode`, pickSkin(DEFAULT_SKIN));
+  if (!check(INV.skins, reference !== null, `${session.name}: ${label}: the default skin could not be picked, so no skin could be compared with it`)) return;
+  check(INV.skins, reference.copied.length === 1, () => `${session.name}: ${label}: in the default skin #copy copied ${J(reference.copied)}, so what each skin copies went unchecked`);
+  skinCheck(`${session.name}: ${label}: ${DEFAULT_SKIN} (light)`, DEFAULT_SKIN, "light", reference, reference, colours, "skin");
+
+  const rest = pageSkins.map((skin) => skin.id).filter((id) => id !== DEFAULT_SKIN);
+  for (const id of rest) {
+    const { value } = await step(session, `${label}: picking ${id} in light mode`, pickSkin(id));
+    if (value) skinCheck(`${session.name}: ${label}: ${id} (light)`, id, "light", value, reference, colours, "skin");
+  }
+
+  // Toggle to dark mode on the last non-default skin: skin must stay unchanged while mode flips to dark.
+  const stayedSkin = rest.at(-1) ?? DEFAULT_SKIN;
+  const { value: toDark } = await step(session, `${label}: toggling to dark mode on ${stayedSkin}`, toggleMode());
+  if (toDark) skinCheck(`${session.name}: ${label}: ${stayedSkin} (dark via toggle)`, stayedSkin, "dark", toDark, reference, colours, "mode");
+
+  // Sweep the remaining skins in dark mode: mode must stay dark across every skin switch.
+  for (const id of [DEFAULT_SKIN, ...rest.filter((entry) => entry !== stayedSkin)]) {
+    const { value } = await step(session, `${label}: picking ${id} in dark mode`, pickSkin(id));
+    if (value) skinCheck(`${session.name}: ${label}: ${id} (dark)`, id, "dark", value, reference, colours, "skin");
+  }
+
+  // Return to light mode and default skin.
+  const lastDarkSkin = rest.length > 1 ? rest.at(-2) : DEFAULT_SKIN;
+  const { value: backLight } = await step(session, `${label}: toggling back to light mode on ${lastDarkSkin}`, toggleMode());
+  if (backLight) skinCheck(`${session.name}: ${label}: ${lastDarkSkin} (light via toggle)`, lastDarkSkin, "light", backLight, reference, colours, "mode");
+  if (lastDarkSkin !== DEFAULT_SKIN) {
+    const { value: backDef } = await step(session, `${label}: returning to ${DEFAULT_SKIN} in light mode`, pickSkin(DEFAULT_SKIN));
+    if (backDef) skinCheck(`${session.name}: ${label}: returning to ${DEFAULT_SKIN} (light)`, DEFAULT_SKIN, "light", backDef, reference, colours, "skin");
   }
 }
 
 /**
- * Every skin at a desktop size (dark and light terminal themes) and at a phone's width in a browser of its own;
- * then what a reload keeps, what ?skin=<id> in the address does, and what an unknown skin does.
+ * Every skin in both light and dark modes at a desktop size (dark and light terminal themes) and at a phone's width;
+ * then what a reload keeps, what ?skin= / ?mode= do, and how unknown values fall back.
  */
 async function skinChecks(session, file) {
   const inv = INV.skins;
@@ -2001,97 +2129,120 @@ async function skinChecks(session, file) {
   // ---- a first visit, in a browser that has never opened the page ----
   const first = await step(session, "a first visit", readSkin());
   if (first.value) firstVisitCheck(`${session.name}: on a first visit`, first.value.facts);
-  if (first.value) check(inv, first.value.saved.every((entry) => (entry.view.skin ?? null) === null), () => `${session.name}: a first visit saved the skin ${J(first.value.saved.map((entry) => entry.view.skin))} with the view, though the visitor picked none`);
+  if (first.value) {
+    check(inv, first.value.saved.every((entry) => (entry.view.skin ?? null) === null && (entry.view.mode ?? null) === null),
+      () => `${session.name}: a first visit saved skin/mode ${J(first.value.saved.map((entry) => [entry.view.skin, entry.view.mode]))}, though the visitor picked none`);
+  }
 
-  // ---- a HUD with something to lose: an extra tag added, another scenario and another width ----
+  // ---- a HUD with something to lose: an extra tag added, custom simulation slider and width ----
   let snap = (await step(session, "before picking skins")).snap;
   const offTag = session.catalog.tags.find((candidate) => !snap.on.includes(candidate.id));
   if (offTag) snap = (await step(session, `add ${offTag.id}`, `bt.palette(${J(offTag.id)})[0].click();`)).snap;
-  const scenario = SCENARIOS.find((entry) => entry.id !== snap.scenario);
-  if (scenario) snap = (await step(session, `scenario ${scenario.id}`, `bt.$$("#scenarios [data-scenario]").find((element) => element.dataset.scenario === ${J(scenario.id)}).click();`)).snap;
-  const widths = await session.page.evaluate(`window.__bt.$$("#width option").map((option) => Number(option.value))`);
-  const width = widths.find((candidate) => candidate !== snap.width);
-  if (width !== undefined) await step(session, `width ${width}`, `const select = bt.$("#width"); select.value = ${J(String(width))}; select.dispatchEvent(new Event("change", { bubbles: true }));`);
+  await step(session, "sim context 78 and width 110", `const set = (s, v) => { const e = bt.$(s); e.value = String(v); e.dispatchEvent(new Event("input", { bubbles: true })); }; set("#sim-ctx", 78); set("#sim-width", 110);`);
 
-  // ---- quick light/dark mode toggle button ----
-  const toggled = (await step(session, "toggling dark/light mode via #mode-toggle", `
-    const before = { skin: document.documentElement.dataset.skin, label: bt.$("#mode-toggle").textContent };
-    bt.click("#mode-toggle");
-    await bt.frames();
-    const mid = { skin: document.documentElement.dataset.skin, select: bt.$("#skin").value, label: bt.$("#mode-toggle").textContent };
-    bt.click("#mode-toggle");
-    await bt.frames();
-    const after = { skin: document.documentElement.dataset.skin, select: bt.$("#skin").value, label: bt.$("#mode-toggle").textContent };
-    return { before, mid, after };
-  `)).value;
-  if (toggled) {
-    const schemeOf = (id) => pageSkins.find((s) => s.id === id)?.scheme;
-    check(inv, schemeOf(toggled.mid.skin) !== schemeOf(toggled.before.skin) && toggled.mid.skin === toggled.mid.select && toggled.mid.label !== toggled.before.label,
-      () => `${session.name}: #mode-toggle did not switch color scheme: ${J(toggled)}`);
-    check(inv, toggled.after.skin === toggled.before.skin && toggled.after.label === toggled.before.label,
-      () => `${session.name}: #mode-toggle second click did not toggle back cleanly: ${J(toggled)}`);
+  // ---- orthogonal skin vs light/dark mode toggle on a non-default skin ----
+  const nonDef = others[0];
+  if (nonDef) {
+    await step(session, `picking ${nonDef} before testing #mode-toggle`, pickSkin(nonDef));
+    const toggled = (await step(session, `toggling dark/light mode via #mode-toggle on ${nonDef}`, `
+      const before = { skin: document.documentElement.dataset.skin, mode: document.documentElement.dataset.mode, term: document.body.dataset.term, label: bt.$("#mode-toggle").textContent };
+      bt.click("#mode-toggle");
+      await bt.frames();
+      const mid = { skin: document.documentElement.dataset.skin, mode: document.documentElement.dataset.mode, term: document.body.dataset.term, select: bt.$("#skin").value, label: bt.$("#mode-toggle").textContent };
+      bt.click("#mode-toggle");
+      await bt.frames();
+      const after = { skin: document.documentElement.dataset.skin, mode: document.documentElement.dataset.mode, term: document.body.dataset.term, select: bt.$("#skin").value, label: bt.$("#mode-toggle").textContent };
+      return { before, mid, after };
+    `)).value;
+    if (toggled) {
+      check(inv, toggled.mid.skin === nonDef && toggled.mid.select === nonDef && toggled.mid.mode !== toggled.before.mode && toggled.mid.term === toggled.before.term && toggled.mid.label !== toggled.before.label,
+        () => `${session.name}: #mode-toggle did not toggle mode independently of skin and terminal theme: ${J(toggled)}`);
+      check(inv, toggled.after.skin === nonDef && toggled.after.mode === toggled.before.mode && toggled.after.label === toggled.before.label,
+        () => `${session.name}: #mode-toggle second click did not toggle back cleanly: ${J(toggled)}`);
+    }
   }
 
-  // ---- every skin at a desktop size ----
+  // ---- every skin in both light and dark modes at a desktop size ----
   await skinPass(session, "on the dark terminal background", colours);
   await step(session, "the light terminal background", `bt.$$("[data-theme]").find((element) => element.dataset.theme === "light").click();`);
   await skinPass(session, "on the light terminal background", colours);
 
-  // ---- once: what lasts, and what the address does ----
-  if (check(inv, others.length >= 2, `${session.name}: src/skins.js lists fewer than two skins besides the default, so a skin in the address over a saved one went unchecked`)) {
+  // ---- once: what lasts, what ?skin= and ?mode= do, and how unknown values fall back ----
+  if (check(inv, others.length >= 2, `${session.name}: src/skins.js lists fewer than two skins besides the default, so URL skin overrides went unchecked`)) {
     const [kept, asked] = others;
     const third = others[2] ?? DEFAULT_SKIN;
     const plain = `?now=${NOW}`;
     const address = (query) => step(session, `the address ending in ${query}`, `history.replaceState(null, "", ${J(query)}); return location.search;`);
     const savedSkins = (value) => value.saved.map((entry) => entry.view.skin);
-    const asks = (search) => new URLSearchParams(search).get("skin");
-    // The skin picked comes back after a reload.
-    await step(session, `picking the skin ${kept} before reloading`, pickSkin(kept));
+    const savedModes = (value) => value.saved.map((entry) => entry.view.mode);
+    const param = (search, name) => new URLSearchParams(search).get(name);
+    // Both picked skin and picked mode come back after a reload.
+    await step(session, `picking skin ${kept} before reloading`, pickSkin(kept));
+    await step(session, "switching to dark mode before reloading", ensureMode("dark"));
     await reloadSession(session);
-    let back = (await step(session, `reloading with the skin ${kept} picked`, readSkin())).value;
+    let back = (await step(session, `reloading with ${kept} + dark picked`, readSkin())).value;
     if (back) {
-      const at = `${session.name}: after reloading with the skin ${kept} picked`;
-      showsCheck(at, back.facts, kept);
-      check(inv, same(savedSkins(back), [kept]), () => `${at}: the saved views say the skin is ${J(savedSkins(back))}`);
+      const at = `${session.name}: after reloading with ${kept} + dark picked`;
+      showsCheck(at, back.facts, kept, "dark");
+      check(inv, same(savedSkins(back), [kept]) && same(savedModes(back), ["dark"]), () => `${at}: saved (skin, mode) is (${J(savedSkins(back))}, ${J(savedModes(back))})`);
     }
-    // ?skin= shows its skin for the visit and leaves what is saved as it was.
+    // ?skin= overrides only skin (keeps saved dark mode) and leaves storage untouched.
     await address(`${plain}&skin=${asked}`);
     await reloadSession(session);
     back = (await step(session, `reloading with ?skin=${asked} in the address`, readSkin())).value;
     if (back) {
-      const at = `${session.name}: after reloading with ?skin=${asked} in the address and ${kept} saved`;
-      if (check(inv, asks(back.search) === asked, () => `${at}: the address after the reload ends in ${J(back.search)}, so the reload did not keep the ?skin= the test put there with history.replaceState; this test needs another way to open the page with it`)) {
-        showsCheck(at, back.facts, asked);
-        check(inv, same(savedSkins(back), [kept]), () => `${at}: the saved views say the skin is ${J(savedSkins(back))}, though only the address asked for ${asked}`);
+      const at = `${session.name}: after reloading with ?skin=${asked} and ${kept} + dark saved`;
+      if (check(inv, param(back.search, "skin") === asked, () => `${at}: address ended in ${J(back.search)}`)) {
+        showsCheck(at, back.facts, asked, "dark");
+        check(inv, same(savedSkins(back), [kept]) && same(savedModes(back), ["dark"]), () => `${at}: saved view changed to (${J(savedSkins(back))}, ${J(savedModes(back))})`);
       }
     }
-    // A skin picked from the list on such a visit is saved, and the address forgets its ?skin=, so a reload shows the pick.
-    const picked = (await step(session, `picking the skin ${third} with ?skin=${asked} in the address`, pickSkin(third))).value;
-    if (picked) {
-      const at = `${session.name}: after picking the skin ${third} with ?skin=${asked} in the address`;
-      showsCheck(at, picked.facts, third);
-      check(inv, same(picked.after.map((entry) => entry.view.skin), [third]), () => `${at}: the saved views say the skin is ${J(picked.after.map((entry) => entry.view.skin))}`);
-      check(inv, asks(picked.search) === null && new URLSearchParams(picked.search).get("now") === String(NOW), () => `${at}: the address ends in ${J(picked.search)}; it should have dropped ?skin= and kept ?now=${NOW}`);
-    }
+    // ?mode=light overrides only mode (keeps saved skin) and leaves storage untouched.
+    await address(`${plain}&mode=light`);
     await reloadSession(session);
-    back = (await step(session, `reloading after picking ${third} on a visit with ?skin=${asked}`, readSkin())).value;
-    if (back) showsCheck(`${session.name}: after reloading the page where ${third} was picked over ?skin=${asked}`, back.facts, third);
-    // An unknown ?skin= leaves the saved skin in effect.
-    await address(`${plain}&skin=nosuchskin`);
-    await reloadSession(session);
-    back = (await step(session, "reloading with an unknown ?skin= in the address", readSkin())).value;
+    back = (await step(session, "reloading with ?mode=light in the address", readSkin())).value;
     if (back) {
-      const at = `${session.name}: after reloading with ?skin=nosuchskin in the address and ${third} saved`;
-      showsCheck(at, back.facts, third);
-      check(inv, same(savedSkins(back), [third]), () => `${at}: the saved views say the skin is ${J(savedSkins(back))}`);
+      const at = `${session.name}: after reloading with ?mode=light and ${kept} + dark saved`;
+      showsCheck(at, back.facts, kept, "light");
+      check(inv, same(savedSkins(back), [kept]) && same(savedModes(back), ["dark"]), () => `${at}: saved view changed to (${J(savedSkins(back))}, ${J(savedModes(back))})`);
     }
-    // An unknown skin saved with the view (from another build, say) gives the default, with or without an unknown ?skin=.
-    for (const query of [plain, `${plain}&skin=nosuchskin`]) {
-      const planted = (await step(session, `saving an unknown skin with the view, the address ending in ${query}`, `const planted = bt.plantSkin("nosuchskin"); history.replaceState(null, "", ${J(query)}); return planted;`)).value;
-      check(inv, Array.isArray(planted) && planted.length > 0, () => `${session.name}: no saved view was found to save an unknown skin with, so an unknown saved skin went unchecked`);
+    // Picking from the list with ?skin= drops ?skin= and saves the pick; toggling mode with ?mode= drops ?mode= and saves it.
+    await address(`${plain}&skin=${asked}&mode=light`);
+    await reloadSession(session);
+    const picked = (await step(session, `picking ${third} with ?skin=${asked}&mode=light`, pickSkin(third))).value;
+    if (picked) {
+      const at = `${session.name}: after picking ${third} with ?skin=${asked}&mode=light`;
+      showsCheck(at, picked.facts, third, "light");
+      check(inv, same(picked.after.map((entry) => entry.view.skin), [third]), () => `${at}: saved skins are ${J(picked.after.map((entry) => entry.view.skin))}`);
+      check(inv, param(picked.search, "skin") === null && param(picked.search, "mode") === "light" && param(picked.search, "now") === String(NOW),
+        () => `${at}: address ended in ${J(picked.search)}; expected ?skin= dropped and ?mode=light + ?now=${NOW} kept`);
+    }
+    const modePicked = (await step(session, "toggling mode to dark with ?mode=light", toggleMode())).value;
+    if (modePicked) {
+      const at = `${session.name}: after toggling mode to dark with ?mode=light`;
+      showsCheck(at, modePicked.facts, third, "dark");
+      check(inv, param(modePicked.search, "mode") === null && param(modePicked.search, "now") === String(NOW),
+        () => `${at}: address ended in ${J(modePicked.search)}; expected ?mode= dropped and ?now=${NOW} kept`);
+    }
+    await reloadSession(session);
+    back = (await step(session, `reloading after picking ${third} + dark`, readSkin())).value;
+    if (back) showsCheck(`${session.name}: after reloading ${third} + dark`, back.facts, third, "dark");
+    // Unknown ?skin= / ?mode= leave saved values in effect.
+    await address(`${plain}&skin=nosuchskin&mode=nosuchmode`);
+    await reloadSession(session);
+    back = (await step(session, "reloading with unknown ?skin= and ?mode=", readSkin())).value;
+    if (back) {
+      const at = `${session.name}: after reloading with unknown ?skin= and ?mode=`;
+      showsCheck(at, back.facts, third, "dark");
+      check(inv, same(savedSkins(back), [third]) && same(savedModes(back), ["dark"]), () => `${at}: saved view changed`);
+    }
+    // Unknown skin and mode saved with the view fall back to defaults (DEFAULT_SKIN + OS preference).
+    for (const query of [plain, `${plain}&skin=nosuchskin&mode=nosuchmode`]) {
+      const planted = (await step(session, `saving unknown skin and mode, address ${query}`, `const planted = bt.plantSkin("nosuchskin", "nosuchmode"); history.replaceState(null, "", ${J(query)}); return planted;`)).value;
+      check(inv, Array.isArray(planted) && planted.length > 0, () => `${session.name}: no saved view was found to plant unknown skin/mode`);
       await reloadSession(session);
-      back = (await step(session, `reloading with an unknown skin saved${query === plain ? "" : " and an unknown ?skin="}`, readSkin())).value;
-      if (back) showsCheck(`${session.name}: after reloading with an unknown skin saved${query === plain ? "" : " and ?skin=nosuchskin in the address"}`, back.facts, back.facts.prefersDark ? DEFAULT_DARK_SKIN : DEFAULT_SKIN);
+      back = (await step(session, `reloading with unknown saved skin and mode (${query})`, readSkin())).value;
+      if (back) showsCheck(`${session.name}: unknown saved skin and mode`, back.facts, DEFAULT_SKIN, back.facts.prefersDark ? "dark" : DEFAULT_MODE);
     }
     await address(plain);
   }

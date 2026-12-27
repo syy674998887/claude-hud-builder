@@ -9,7 +9,7 @@ const DAY = 24 * HOUR;
 const isObject = (value) =>
   typeof value === "object" && value !== null && !Array.isArray(value) && !(value instanceof Date);
 
-export function mergeDeep(base, patch) {
+function mergeDeep(base, patch) {
   if (!isObject(base) || !isObject(patch)) return patch;
   return Object.fromEntries(
     [...new Set([...Object.keys(base), ...Object.keys(patch)])].map((key) => [
@@ -127,11 +127,10 @@ export function makeDemo(now) {
 
 /** Situations worth previewing, because parts of the HUD only react when something is going on. */
 export const SCENARIOS = [
-  { id: "normal", title: "平常", note: "一切正常的会话。", patch: () => ({}) },
+  { id: "normal", title: "平常", patch: () => ({}) },
   {
     id: "context",
     title: "上下文快满",
-    note: "上下文用到 88%，用来看警告色和令牌明细。",
     patch: () => ({
       stdin: {
         context_window: {
@@ -145,7 +144,6 @@ export const SCENARIOS = [
   {
     id: "usage",
     title: "用量吃紧",
-    note: "5 小时窗口才过去 2 小时就用了 78%，每周用量 91%，用来看用量的警告色和节奏提醒。",
     patch: (now) => ({
       stdin: {
         rate_limits: {
@@ -158,13 +156,11 @@ export const SCENARIOS = [
   {
     id: "main",
     title: "在 main 的工作树里",
-    note: "当前在 main 分支，目录是一个叫 hotfix 的 git worktree，用来看受保护分支和工作树名。",
     patch: () => ({ stdin: { workspace: { git_worktree: "hotfix" } }, gitStatus: { branch: "main" } })
   },
   {
     id: "idle",
     title: "刚开始的会话",
-    note: "还没有工具、子代理、待办和压缩，上下文只用了 3%，用来看哪些内容平时不出现。",
     patch: (now) => ({
       stdin: {
         context_window: { used_percentage: 3, remaining_percentage: 97, current_usage: { input_tokens: 2_000, cache_creation_input_tokens: 18_000, cache_read_input_tokens: 10_000 } },
@@ -180,6 +176,142 @@ export const SCENARIOS = [
     })
   }
 ];
+
+export const DEMO_MODELS = [
+  "Fable 5.2",
+  "Claude Opus 4.6 (1M context)",
+  "Claude Sonnet 4.6",
+  "Claude Haiku 4.5"
+];
+
+export const DEMO_EFFORTS = ["low", "medium", "high", "max"];
+
+/** Reads the editable simulation parameters from a demo (with optional sparse overrides applied). */
+export function scenarioValues(demo, overrides = null, now = null) {
+  const openTasks = demo.transcript.openTasks ?? [];
+  const resetsAt = demo.stdin.rate_limits?.five_hour?.resets_at;
+  const remainingMin = now !== null && typeof resetsAt === "number" ? Math.round((resetsAt * 1000 - now) / MIN) : 130;
+  const base = {
+    contextPct: Math.round(demo.stdin.context_window.used_percentage ?? 0),
+    usage5h: Math.round(demo.stdin.rate_limits.five_hour.used_percentage ?? 0),
+    usage7d: Math.round(demo.stdin.rate_limits.seven_day.used_percentage ?? 0),
+    usage5hElapsed: Math.min(295, Math.max(0, 300 - remainingMin)),
+    modelName: demo.stdin.model?.display_name ?? "Fable 5.2",
+    effort: DEMO_EFFORTS.includes(demo.stdin.effort?.level) ? demo.stdin.effort.level : "max",
+    branch: demo.gitStatus.branch ?? "feat/login",
+    vcs: demo.gitStatus.vcs === "jj" ? "jj" : "git",
+    worktree: Boolean(demo.stdin.workspace?.git_worktree),
+    dirty: Boolean(demo.gitStatus.isDirty),
+    ahead: Math.max(0, Math.round(demo.gitStatus.ahead ?? 0)),
+    behind: Math.max(0, Math.round(demo.gitStatus.behind ?? 0)),
+    cacheHitPct: Math.round((demo.stdin.prompt_cache?.hit_ratio ?? 0.93) * 100),
+    memoryPct: Math.round(demo.memoryUsage?.usedPercent ?? 67),
+    compactions: Math.max(0, Math.round(demo.transcript.compactionCount ?? 0)),
+    agents: openTasks.filter((task) => task.kind === "agent").length,
+    workflows: openTasks.filter((task) => task.kind === "workflow").length,
+    active: (demo.transcript.tools?.length ?? 0) > 0
+  };
+  if (!overrides || typeof overrides !== "object") return base;
+  const num = (value, min, max, fallback) => {
+    const n = Number(value);
+    return value !== undefined && value !== null && Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
+  };
+  const str = (value, fallback) => (typeof value === "string" && value.trim() !== "" ? value.trim().slice(0, 60) : fallback);
+  const bool = (value, fallback) => (typeof value === "boolean" ? value : fallback);
+  return {
+    contextPct: num(overrides.contextPct, 0, 100, base.contextPct),
+    usage5h: num(overrides.usage5h, 0, 100, base.usage5h),
+    usage7d: num(overrides.usage7d, 0, 100, base.usage7d),
+    usage5hElapsed: num(overrides.usage5hElapsed, 0, 295, base.usage5hElapsed),
+    modelName: str(overrides.modelName, base.modelName),
+    effort: DEMO_EFFORTS.includes(overrides.effort) ? overrides.effort : base.effort,
+    branch: str(overrides.branch, base.branch),
+    vcs: overrides.vcs === "jj" || overrides.vcs === "git" ? overrides.vcs : base.vcs,
+    worktree: bool(overrides.worktree, base.worktree),
+    dirty: bool(overrides.dirty, base.dirty),
+    ahead: num(overrides.ahead, 0, 20, base.ahead),
+    behind: num(overrides.behind, 0, 20, base.behind),
+    cacheHitPct: num(overrides.cacheHitPct, 0, 100, base.cacheHitPct),
+    memoryPct: num(overrides.memoryPct, 0, 100, base.memoryPct),
+    compactions: num(overrides.compactions, 0, 10, base.compactions),
+    agents: num(overrides.agents, 0, 5, base.agents),
+    workflows: num(overrides.workflows, 0, 5, base.workflows),
+    active: bool(overrides.active, base.active)
+  };
+}
+
+/** Builds a demo patch from live user slider/toggle overrides. */
+export function simPatch(demo, overrides, now) {
+  if (!overrides || typeof overrides !== "object" || Object.keys(overrides).length === 0) return {};
+  const v = scenarioValues(demo, overrides, now);
+  const windowSize = demo.stdin.context_window.context_window_size || 1_000_000;
+  const usedTokens = Math.round((v.contextPct / 100) * windowSize);
+  const inputTokens = Math.min(2_000, usedTokens);
+  const cacheCreation = Math.min(18_000, Math.max(0, usedTokens - inputTokens));
+  const cacheRead = Math.max(0, usedTokens - inputTokens - cacheCreation);
+  const totalBytes = demo.memoryUsage?.totalBytes || 32 * 2 ** 30;
+  const usedBytes = Math.round((v.memoryPct / 100) * totalBytes);
+  const openTasks = [
+    ...Array.from({ length: v.agents }, (_, i) => ({ kind: "agent", startTime: new Date(now - (48 + i * 15) * 1000) })),
+    ...Array.from({ length: v.workflows }, (_, i) => ({ kind: "workflow", startTime: new Date(now - (6 + i * 2) * MIN) }))
+  ];
+  return {
+    stdin: {
+      model: { display_name: v.modelName },
+      effort: { level: v.effort },
+      workspace: { git_worktree: v.worktree ? "hotfix" : undefined },
+      context_window: {
+        used_percentage: v.contextPct,
+        remaining_percentage: 100 - v.contextPct,
+        current_usage: {
+          input_tokens: inputTokens,
+          cache_creation_input_tokens: cacheCreation,
+          cache_read_input_tokens: cacheRead
+        }
+      },
+      rate_limits: {
+        five_hour: {
+          used_percentage: v.usage5h,
+          resets_at: Math.floor((now + (300 - v.usage5hElapsed) * MIN) / 1000)
+        },
+        seven_day: { used_percentage: v.usage7d }
+      },
+      prompt_cache: {
+        hit_ratio: v.cacheHitPct / 100,
+        warm: v.cacheHitPct > 0
+      }
+    },
+    transcript: {
+      ...(v.active
+        ? {
+            tools: demo.transcript.tools,
+            skills: demo.transcript.skills,
+            mcpServers: demo.transcript.mcpServers,
+            agents: demo.transcript.agents,
+            todos: demo.transcript.todos
+          }
+        : { tools: [], skills: [], mcpServers: [], agents: [], todos: [] }),
+      openTasks,
+      compactionCount: v.compactions
+    },
+    gitStatus: {
+      vcs: v.vcs === "jj" ? "jj" : undefined,
+      branch: v.branch,
+      branchUrl: v.vcs === "jj" ? undefined : `https://github.com/you/my-app/tree/${v.branch.split("/").map(encodeURIComponent).join("/")}`,
+      isDirty: v.dirty,
+      ahead: v.ahead,
+      behind: v.behind,
+      ...(!v.dirty || v.vcs === "jj" ? { lineDiff: undefined, fileStats: undefined } : {}),
+      ...(v.vcs === "jj" ? { conflict: v.dirty } : {})
+    },
+    memoryUsage: {
+      totalBytes,
+      usedBytes,
+      freeBytes: Math.max(0, totalBytes - usedBytes),
+      usedPercent: v.memoryPct
+    }
+  };
+}
 
 const EMPTY_TRANSCRIPT = { tools: [], skills: [], mcpServers: [], mcpErrors: [], agents: [], todos: [] };
 const NO_COUNTS = { claudeMdCount: 0, rulesCount: 0, mcpCount: 0, hooksCount: 0 };

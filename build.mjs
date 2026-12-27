@@ -17,8 +17,8 @@ import { configPath as findConfig, overridePath, pluginRoot as findPlugin, readC
 import { escapeHtml } from "./src/ansi.js";
 import { buildCatalog, schemaFrom } from "./src/catalog.js";
 import { createModel } from "./src/model.js";
-import { makeDemo, renderHud, SCENARIOS } from "./src/sim.js";
-import { DEFAULT_DARK_SKIN, DEFAULT_SKIN, ROOT_SKIN, skins as pageSkins } from "./src/skins.js";
+import { DEMO_EFFORTS, DEMO_MODELS, makeDemo, renderHud, SCENARIOS } from "./src/sim.js";
+import { DEFAULT_MODE, DEFAULT_SKIN, MODES, ROOT_SKIN, skins as pageSkins } from "./src/skins.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const UPSTREAM_REPO = "https://github.com/jarrodwatts/claude-hud";
@@ -211,7 +211,7 @@ if (!hosted) {
     // No render has happened yet; the page falls back to its own widths.
   }
 }
-const widths = [...new Set([80, 100, 120, 140, 180, ...(columns ? [columns] : [])])].sort((a, b) => a - b);
+const maxSimWidth = Math.max(240, columns ?? 240);
 
 // ---------- which claude-hud this is ----------
 
@@ -412,17 +412,20 @@ function cssOutline(text) {
     if (depth > 0) problems.push(`line ${lineOf(first < 0 ? at : first)}: a ( or [ that is never closed`);
     return { text: out, stop: "", line: lineOf(first < 0 ? at : first) };
   }
-  // Skips the rest of a block whose { has just been read.
+  // Skips the rest of a block whose { has just been read, returning its comment-stripped body.
   function skip(line) {
+    let body = "";
     for (let depth = 1; depth > 0;) {
-      const { stop } = scan("{}");
-      if (stop === "") {
+      const piece = scan("{}");
+      body += piece.text;
+      if (piece.stop === "") {
         problems.push(`line ${line}: a block that is never closed`);
-        return;
+        return body;
       }
       at += 1;
-      depth += stop === "{" ? 1 : -1;
+      depth += piece.stop === "{" ? 1 : -1;
     }
+    return body;
   }
   // The declarations of a style rule whose { has just been read, up to its }.
   function declarations(line) {
@@ -468,6 +471,8 @@ function cssOutline(text) {
         if (prelude !== "") rules.push({ kind: "statement", prelude, within, line: piece.line });
       } else if (/^@(?:media|supports)\b/i.test(prelude)) {
         list([...within, prelude]);
+      } else if (/^@keyframes\b/i.test(prelude)) {
+        rules.push({ kind: "keyframes", prelude, within, line: piece.line, body: skip(piece.line) });
       } else if (prelude.startsWith("@")) {
         rules.push({ kind: "at-rule", prelude, within, line: piece.line });
         skip(piece.line);
@@ -526,8 +531,18 @@ function skinProblems(id, text) {
       problems.push(/^@import\b/i.test(rule.prelude) ? `${where}: @import, which would load a stylesheet from elsewhere` : `${where}: "${rule.prelude}" is not a rule; a skin holds rules only, inside @media and @supports at most`);
       continue;
     }
+    if (rule.kind === "keyframes") {
+      const kf = /^@keyframes\s+([a-z][a-z0-9-]*)$/i.exec(rule.prelude);
+      if (!kf || !kf[1].startsWith(`${id}-`)) {
+        problems.push(`${where}: "${rule.prelude}" must be named @keyframes ${id}-<name> so it cannot collide with other skins`);
+      }
+      for (const target of loads(rule.body)) {
+        if (!/^data:/i.test(target.trim())) problems.push(`${where}: ${rule.prelude} loads ${JSON.stringify(target.length > 80 ? `${target.slice(0, 80)}…` : target)}; a skin loads nothing but a small data: image`);
+      }
+      continue;
+    }
     if (rule.kind === "at-rule") {
-      problems.push(`${where}: ${rule.prelude.split(/[\s({]/)[0]} is not allowed; a skin holds rules only, inside @media and @supports at most`);
+      problems.push(`${where}: ${rule.prelude.split(/[\s({]/)[0]} is not allowed; a skin holds rules only, inside @media and @supports, or @keyframes ${id}-*`);
       continue;
     }
     const strays = selectorsOf(rule.prelude).filter((selector) => !selector.startsWith(head));
@@ -547,8 +562,6 @@ const skinIds = Array.isArray(pageSkins) ? pageSkins.map((skin) => skin?.id) : [
 const badIds = skinIds.filter((id, index) => typeof id !== "string" || !/^[a-z]+$/.test(id) || skinIds.indexOf(id) !== index);
 if (skinIds.length === 0 || badIds.length > 0) fail(`src/skins.js must list the skins, each with an id of lowercase letters that no other skin has${badIds.length > 0 ? `; these are not: ${badIds.map((id) => JSON.stringify(id)).join(", ")}` : ""}`);
 if (!skinIds.includes(DEFAULT_SKIN)) fail(`DEFAULT_SKIN in src/skins.js is ${JSON.stringify(DEFAULT_SKIN)}, which its list of skins does not name`);
-if (!skinIds.includes(DEFAULT_DARK_SKIN)) fail(`DEFAULT_DARK_SKIN in src/skins.js is ${JSON.stringify(DEFAULT_DARK_SKIN)}, which its list of skins does not name`);
-if (pageSkins.find((skin) => skin.id === DEFAULT_DARK_SKIN)?.scheme !== "dark") fail(`DEFAULT_DARK_SKIN in src/skins.js (${JSON.stringify(DEFAULT_DARK_SKIN)}) must have scheme "dark"`);
 if (!skinIds.includes(ROOT_SKIN)) fail(`ROOT_SKIN in src/skins.js is ${JSON.stringify(ROOT_SKIN)}, which its list of skins does not name`);
 const nameless = pageSkins.filter((skin) => typeof skin.name !== "string" || skin.name.trim() === "").map((skin) => skin.id);
 if (nameless.length > 0) fail(`these skins in src/skins.js have no name to show in the page's list: ${nameless.join(", ")}`);
@@ -602,23 +615,30 @@ const aboutHtml = [
   `<a href="${UPSTREAM_REPO}">claude-hud 的源代码</a>`
 ].join('<span class="sep">·</span>');
 
-// Picks the page's look before anything of it is drawn: the skin ?skin=<id> names, for this visit; else the one saved
-// with the view (src/app.js keeps it at view.skin); else DEFAULT_DARK_SKIN when the OS prefers dark mode, else DEFAULT_SKIN.
+// Picks the page's look and colour mode before anything of it is drawn: ?skin= / ?mode= for this visit; else saved
+// view.skin / view.mode; else DEFAULT_SKIN and the OS colour scheme.
 const skinScript = `(() => {
   const skins = ${inline(skinIds)};
+  const modes = ${inline(MODES)};
   let skin = null;
+  let mode = null;
   try {
-    skin = new URLSearchParams(location.search).get("skin");
-    if (!skins.includes(skin)) skin = JSON.parse(localStorage.getItem(${inline(JSON.parse(storeKey))}) || "null")?.view?.skin;
+    const params = new URLSearchParams(location.search);
+    skin = params.get("skin");
+    mode = params.get("mode");
+    const savedView = JSON.parse(localStorage.getItem(${inline(JSON.parse(storeKey))}) || "null")?.view;
+    if (!skins.includes(skin)) skin = savedView?.skin;
+    if (!modes.includes(mode)) mode = savedView?.mode;
   } catch {
     // Storage can be unavailable (some browsers keep it from local files), or hold what is not JSON: follow system/default.
   }
   const dark = typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches;
-  document.documentElement.dataset.skin = skins.includes(skin) ? skin : (dark ? ${inline(DEFAULT_DARK_SKIN)} : ${inline(DEFAULT_SKIN)});
+  document.documentElement.dataset.skin = skins.includes(skin) ? skin : ${inline(DEFAULT_SKIN)};
+  document.documentElement.dataset.mode = modes.includes(mode) ? mode : (dark ? "dark" : ${inline(DEFAULT_MODE)});
 })();`;
 
 const html = `<!doctype html>
-<html lang="zh-CN" data-skin="${DEFAULT_SKIN}">
+<html lang="zh-CN" data-skin="${DEFAULT_SKIN}" data-mode="${DEFAULT_MODE}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -655,41 +675,72 @@ ${inline({ imports: { ...shimModules, ...hudModules, ...appModules } })}
 </div>
 </header>
 <script>
-// The list shows the look picked in <head> from the first time it is drawn; src/app.js takes it over when it starts.
+// The controls show the look and mode picked in <head> from the first paint; src/app.js takes them over when it starts.
 document.getElementById("skin").value = document.documentElement.dataset.skin;
+if (document.documentElement.dataset.mode === "dark") document.getElementById("mode-toggle").textContent = "☀ 浅色";
 </script>
-<p class="lede" id="page-lede">把想看的东西加进来，点已加进来的标签可调整写法，位置在「排版」里拖，然后复制或下载配置即可。预览由 claude-hud ${escapeHtml(version)} 自己的渲染代码画出，会话内容是虚构的示例。</p>
-
-<section class="stage" id="stage" aria-label="HUD 预览">
-<div class="stage-bar">
-<span class="ctl"><span id="scenario-label">示例状态</span><span class="seg" id="scenarios"></span></span>
-<label class="ctl"><span id="width-label">终端宽度</span><select id="width">${widths.map((width) => `<option value="${width}">${width} 列${width === columns ? "（你的终端）" : ""}</option>`).join("")}</select></label>
-<span class="ctl"><span id="theme-label">终端底色</span><span class="seg" id="term-theme"><button type="button" data-theme="dark">深色</button><button type="button" data-theme="light">浅色</button></span></span>
-</div>
-<pre class="term" id="preview" aria-live="polite"></pre>
-<p class="stage-note" id="scenario-note"></p>
-</section>
-
+<div class="intro-bar">
+<p class="lede" id="page-lede">点标签加入 HUD，选中后在右侧微调，排版区调整行列，底部复制或下载配置。由 claude-hud ${escapeHtml(version)} 真实渲染器实时预览。</p>
 <div class="tune-actions">
 <button type="button" class="plain-btn" id="start-current">${hosted ? "从插件默认设置开始" : "载入我现在的设置"}</button>
 <button type="button" class="plain-btn" id="start-empty">清空重来</button>
 <button type="button" class="plain-btn" id="import-open" aria-expanded="false" aria-controls="import">导入我的 config.json</button>
 </div>
+</div>
 ${hosted ? '<p class="hosted-note" id="hosted-note">这是放在网上的版本，读不到你电脑上的 HUD 设置，所以拿插件的默认设置当「现在」。想从你自己的设置改起，点「导入我的 config.json」，选择本地文件或粘贴内容。</p>\n' : ""}<section class="import" id="import" aria-label="导入 config.json" hidden>
 <label class="import-title" id="import-title" for="import-text">导入你的 config.json</label>
 <p class="hint" id="import-hint">文件通常在 ~/.claude/plugins/claude-hud/config.json。仅在浏览器本地解析，不会上传到任何地方；未知键和本地路径字段会被自动过滤。</p>
+<div class="import-grid">
+<div class="import-left">
 <div class="import-drop" id="import-drop">
 <button type="button" class="plain-btn" id="import-pick">选择本地 config.json 文件</button>
 <input type="file" id="import-file" accept=".json,application/json" hidden>
 <span class="hint" id="import-drop-hint">或将文件拖到这里，也可直接粘贴 JSON 内容：</span>
 </div>
-<textarea id="import-text" rows="7" spellcheck="false" autocomplete="off" placeholder='{ "lineLayout": "expanded", "display": { "showTools": true } }'></textarea>
 <div class="import-actions">
 <button type="button" class="plain-btn" id="import-apply">用这份设置</button>
 <button type="button" class="plain-btn" id="import-clear" hidden>${hosted ? "换回插件默认设置" : "换回原来的设置"}</button>
 </div>
 <div class="import-status" id="import-status" role="status"></div>
+</div>
+<textarea id="import-text" rows="7" spellcheck="false" autocomplete="off" placeholder='{ "lineLayout": "expanded", "display": { "showTools": true } }'></textarea>
+</div>
 </section>
+
+<section class="stage" id="stage" aria-label="HUD 预览">
+<div class="stage-bar">
+<span class="ctl stage-slider"><label id="sim-ctx-label" for="sim-ctx">上下文</label><input type="range" id="sim-ctx" min="0" max="100" step="1" value="45"><output id="sim-ctx-val" for="sim-ctx">45%</output></span>
+<span class="ctl stage-slider"><label id="sim-u5-label" for="sim-u5">5h 用量</label><input type="range" id="sim-u5" min="0" max="100" step="1" value="34"><output id="sim-u5-val" for="sim-u5">34%</output></span>
+<span class="ctl stage-slider"><label id="sim-width-label" for="sim-width">终端宽度</label><input type="range" id="sim-width" min="50" max="${maxSimWidth}" step="1" value="140"><output id="sim-width-val" for="sim-width">140 列</output></span>
+<span class="ctl"><span id="theme-label">终端底色</span><span class="seg" id="term-theme"><button type="button" data-theme="dark">深色</button><button type="button" data-theme="light">浅色</button></span></span>
+<span class="ctl stage-more"><button type="button" class="plain-btn sim-toggle" id="sim-toggle" aria-expanded="false" aria-controls="sim-panel">更多参数 ▾</button><button type="button" class="plain-btn sim-reset" id="sim-reset" disabled>重置</button></span>
+</div>
+<div class="sim-panel" id="sim-panel" role="region" aria-label="更多模拟会话参数" hidden>
+<div class="sim-grid">
+<div class="sim-field"><span class="sim-lbl"><label id="sim-u7-label" for="sim-u7">7 天用量</label><output id="sim-u7-val" for="sim-u7">62%</output></span><input type="range" id="sim-u7" min="0" max="100" step="1" value="62"></div>
+<div class="sim-field"><span class="sim-lbl"><label id="sim-elapsed-label" for="sim-elapsed">5h 已过时间</label><output id="sim-elapsed-val" for="sim-elapsed">2h 50m</output></span><input type="range" id="sim-elapsed" min="0" max="295" step="5" value="170"></div>
+<div class="sim-field"><span class="sim-lbl"><label id="sim-cache-label" for="sim-cache">缓存命中</label><output id="sim-cache-val" for="sim-cache">93%</output></span><input type="range" id="sim-cache" min="0" max="100" step="1" value="93"></div>
+<div class="sim-field"><span class="sim-lbl"><label id="sim-mem-label" for="sim-mem">内存占用</label><output id="sim-mem-val" for="sim-mem">67%</output></span><input type="range" id="sim-mem" min="0" max="100" step="1" value="67"></div>
+<div class="sim-field"><span class="sim-lbl"><label id="sim-ahead-label" for="sim-ahead">领先 ↑</label><output id="sim-ahead-val" for="sim-ahead">3</output></span><input type="range" id="sim-ahead" min="0" max="20" step="1" value="3"></div>
+<div class="sim-field"><span class="sim-lbl"><label id="sim-behind-label" for="sim-behind">落后 ↓</label><output id="sim-behind-val" for="sim-behind">1</output></span><input type="range" id="sim-behind" min="0" max="20" step="1" value="1"></div>
+<div class="sim-field"><span class="sim-lbl"><label id="sim-comp-label" for="sim-comp">压缩次数</label><output id="sim-comp-val" for="sim-comp">2</output></span><input type="range" id="sim-comp" min="0" max="10" step="1" value="2"></div>
+<div class="sim-field"><span class="sim-lbl"><label id="sim-agents-label" for="sim-agents">运行中子代理</label><output id="sim-agents-val" for="sim-agents">1</output></span><input type="range" id="sim-agents" min="0" max="5" step="1" value="1"></div>
+<div class="sim-field"><span class="sim-lbl"><label id="sim-wf-label" for="sim-wf">运行中工作流</label><output id="sim-wf-val" for="sim-wf">1</output></span><input type="range" id="sim-wf" min="0" max="5" step="1" value="1"></div>
+</div>
+<div class="sim-toggles">
+<label class="sim-inline"><span id="sim-model-label">模拟模型</span><select id="sim-model">${DEMO_MODELS.map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join("")}</select></label>
+<label class="sim-inline"><span id="sim-effort-label">推理强度</span><select id="sim-effort">${DEMO_EFFORTS.map((e) => `<option value="${escapeHtml(e)}">${escapeHtml(e)}</option>`).join("")}</select></label>
+<label class="sim-inline sim-branch"><span id="sim-branch-label">分支</span><input type="text" id="sim-branch" list="sim-branches" value="feat/login" maxlength="60" autocomplete="off" spellcheck="false"><datalist id="sim-branches"><option value="feat/login"><option value="main"><option value="master"><option value="release/v2"></datalist></label>
+<label class="sim-inline"><span id="sim-vcs-label">版本库</span><select id="sim-vcs"><option value="git">Git</option><option value="jj">jj</option></select></label>
+<label class="check"><input type="checkbox" id="sim-worktree"><span id="sim-worktree-label">Worktree</span></label>
+<label class="check"><input type="checkbox" id="sim-dirty" checked><span id="sim-dirty-label">未提交 *</span></label>
+<label class="check"><input type="checkbox" id="sim-active" checked><span id="sim-active-label">活动内容（工具/待办）</span></label>
+</div>
+</div>
+<pre class="term" id="preview" aria-live="polite"></pre>
+<p class="stage-note" id="scenario-note"></p>
+</section>
+
 <div class="work">
 <section id="palette">
 <h2 id="palette-title">标签</h2>
@@ -698,7 +749,7 @@ ${hosted ? '<p class="hosted-note" id="hosted-note">这是放在网上的版本�
 </section>
 <section id="board">
 <h2 id="board-title">排版</h2>
-<p class="hint" id="board-hint">拖动来换位置：拖到另一块的左边或右边，是并到同一行；拖到两行之间，是单独成行。第一行里的各段也可以互相拖。</p>
+<p class="hint" id="board-hint">点每行左侧 ↑ / ↓ 调整整行上下顺序；拖动块做行内左右互换、跨行合并或拖到行间横线拆分。主信息栏可整块移动，栏内各段也可左右互换。</p>
 <div id="board-body"></div>
 </section>
 <aside class="right" id="detail" aria-label="选中标签的写法">
@@ -764,7 +815,7 @@ console.log(`claude-hud ${version}${upstreamInfo.commit ? ` at ${upstreamInfo.co
 console.log(`renderer modules packed: ${Object.keys(hudModules).length}; page modules: ${Object.keys(appModules).length}; stand-ins: ${Object.keys(shimModules).join(", ")}`);
 const noteKinds = Object.entries(Object.groupBy(catalog.notes ?? [], (note) => note.kind)).map(([kind, list]) => `${kind} ${list.length}`);
 console.log(`config keys: ${allKeys.length}; tags: ${catalog.tags.length}; unsorted keys: ${catalog.unsorted.length}; catalog notes: ${noteKinds.join(", ") || "none"}`);
-console.log(`page skins: ${skinIds.length} (${ROOT_SKIN} from src/builder.css${skinSheets.length > 0 ? `; ${skinSheets.map(({ id }) => id).join(", ")} from src/skins/` : ""}); a first visit gets ${DEFAULT_SKIN} (light) or ${DEFAULT_DARK_SKIN} (dark)`);
+console.log(`page skins: ${skinIds.length} (${ROOT_SKIN} from src/builder.css${skinSheets.length > 0 ? `; ${skinSheets.map(({ id }) => id).join(", ")} from src/skins/` : ""}); each supports light and dark modes (default: ${DEFAULT_SKIN}, mode follows OS)`);
 if (!hosted) console.log(`terminal columns from the last real render: ${columns ?? "unknown"}`);
 // The page starts from config.json alone. Keys set in claude-hud.json win over it in the real HUD.
 if (!hosted && configArg === undefined && fs.existsSync(overridePath())) {
